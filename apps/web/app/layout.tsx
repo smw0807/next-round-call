@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import type { ReactNode } from "react";
+import "./globals.css";
 
 export const metadata: Metadata = {
   title: "다음판 콜?",
@@ -9,7 +11,15 @@ export const metadata: Metadata = {
 // 모든 화면에 한국어 문서 설정을 적용한다.
 const RootLayout = ({ children }: Readonly<{ children: ReactNode }>) => (
   <html lang="ko">
-    <body>{children}</body>
+    <body>
+      <header>
+        <Link className="brand" href="/">
+          <span className="die" aria-hidden="true" />
+          다음판 콜?
+        </Link>
+      </header>
+      {children}
+    </body>
   </html>
 );
 
