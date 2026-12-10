@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "nest start --watch",
     "build": "nest build",
+    "test": "nest build && node --test test/*.test.mjs",
     "start": "node dist/main.js",
     "typecheck": "tsc --noEmit"
   },

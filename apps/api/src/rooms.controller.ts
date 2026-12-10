@@ -1,0 +1,58 @@
+import { Body, Controller, Get, Header, Headers, HttpCode, Param, Post } from "@nestjs/common";
+import { GuestSessions } from "./guest-sessions.js";
+import { RoomsService } from "./rooms.service.js";
+
+@Controller("rooms")
+export class RoomsController {
+  constructor(private readonly rooms: RoomsService, private readonly sessions: GuestSessions) {}
+
+  // 현재 게스트가 방장인 방을 만든다.
+  @Post()
+  @Header("Cache-Control", "private, no-store")
+  create(@Headers("cookie") cookies: string | undefined, @Body("nickname") nickname: unknown) {
+    return this.rooms.create(this.sessions.require(cookies), nickname);
+  }
+
+  // 초대받은 게스트를 기존 세션으로 입장시킨다.
+  @Post(":roomId/join")
+  @HttpCode(200)
+  @Header("Cache-Control", "private, no-store")
+  join(
+    @Param("roomId") roomId: string,
+    @Headers("cookie") cookies: string | undefined,
+    @Body("nickname") nickname: unknown,
+  ) {
+    return this.rooms.join(roomId, this.sessions.require(cookies), nickname);
+  }
+
+  // 참가자 본인의 세션 쿠키로 방 상태를 조회한다.
+  @Get(":roomId")
+  @Header("Cache-Control", "private, no-store")
+  read(@Param("roomId") roomId: string, @Headers("cookie") cookies: string | undefined) {
+    return this.rooms.read(roomId, this.sessions.find(cookies));
+  }
+
+  // 대기실 하나의 접속을 갱신하고 현재 접속 중인 참가자 목록을 돌려준다.
+  @Post(":roomId/presence")
+  @HttpCode(200)
+  @Header("Cache-Control", "private, no-store")
+  heartbeat(
+    @Param("roomId") roomId: string,
+    @Headers("cookie") cookies: string | undefined,
+    @Body("connectionId") connectionId: unknown,
+  ) {
+    return this.rooms.heartbeat(roomId, this.sessions.find(cookies), connectionId);
+  }
+
+  // 종료 알림을 보낸 문서의 접속만 해제한다.
+  @Post(":roomId/leave")
+  @HttpCode(204)
+  @Header("Cache-Control", "private, no-store")
+  leave(
+    @Param("roomId") roomId: string,
+    @Headers("cookie") cookies: string | undefined,
+    @Body("connectionId") connectionId: unknown,
+  ) {
+    this.rooms.leave(roomId, this.sessions.find(cookies), connectionId);
+  }
+}
