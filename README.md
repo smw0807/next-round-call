@@ -41,3 +41,14 @@ pnpm dev
 - 검증: `pnpm typecheck` 및 `pnpm build`
 
 현재 첫 화면과 API 상태 확인만 구현되어 있습니다.
+
+## Codex 작업 기준
+
+- [AGENTS.md](AGENTS.md): 코딩 규칙, 앱 경계, 작업 및 검증 절차
+- [방 MVP 명세](docs/room-mvp.md): 첫 기능의 완료 기준
+- `.codex/agents/`: 구현용 `coder`, 독립 검토용 `reviewer`
+- `.agents/skills/`: 방 기능 작업 `$room-flow`, 검증 작업 `$verify-workspace`
+
+저장소 루트를 Codex에서 열고 아래처럼 시작할 수 있습니다.
+
+> $room-flow 방 생성·초대·게스트 입장부터 구현해줘. room-mvp 명세 범위를 지키고 $verify-workspace로 확인해줘.
