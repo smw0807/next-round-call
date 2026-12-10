@@ -1,5 +1,6 @@
 import { randomInt, randomUUID } from "node:crypto";
 import { BadRequestException, ConflictException, ForbiddenException } from "@nestjs/common";
+import { wordGroups } from "./word-groups.js";
 
 type Player = { id: string; nickname: string };
 type Clue = { playerId: string; text: string };
@@ -15,12 +16,6 @@ export type CompletedLiarRound = Pick<Result, "winner" | "reason" | "word" | "gu
   liarNickname: string;
   liarNumber: number;
 };
-
-const wordGroups = [
-  { category: "일상·음식", words: ["콜라", "사이다", "편의점", "마트", "사과", "오렌지", "스팸", "고기"] },
-  { category: "취미·사물", words: ["기타", "우쿨렐레", "테니스", "배드민턴", "나침반", "망원경"] },
-  { category: "연말·시즌", words: ["눈사람", "캐럴", "핫초코", "벙어리장갑"] },
-];
 
 /**
  * 힌트와 추측을 한 줄로 입력받고 정규화한 뒤 문자 수를 검사한다.

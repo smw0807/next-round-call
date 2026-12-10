@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
-import { LiarGame, type CompletedLiarRound } from "./liar-game.js";
+import { LiarGame, type CompletedLiarRound } from "../games/liar/liar-game.js";
 
 type Participant = { id: string; nickname: string; isHost: boolean };
 type Connection = { closed: boolean; expiresAt: number };
