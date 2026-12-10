@@ -26,10 +26,11 @@
 
 **방 종합 순위**는 이 방의 모든 경기에서 얻은 점수를 합산합니다. 예를 들어 첫 경기에서 A가 3점, B가 0점을 얻고 다음 경기에서 A가 0점, B가 5점을 얻으면 종합 1위는 B(5점), 2위는 A(3점)입니다. 동점이면 공동 순위이고, 두 사람이 공동 1위라면 다음 사람은 3위입니다. 이전 경기 기록에서 각 경기의 목표와 우승자를 다시 확인할 수 있습니다.
 
-## 이후 범위
+## 다음 단계 · 선택 로그인과 내 전적
 
-- 다음 미니게임을 추가할 예정입니다.
-- 로그인 제공 방식, 팀전, 카카오톡 공유 버튼은 기본 흐름을 검증한 뒤 결정합니다.
+현재는 로그인 없이 닉네임으로 플레이하고 방 안에서 점수와 순위를 확인할 수 있습니다. 다음 단계에서는 게스트 플레이를 유지하면서 Supabase Auth로 로그인한 사람이 완료한 경기를 Postgres에 저장합니다. 같은 계정으로 다시 로그인하면 어떤 게임을 했는지, 게임별로 몇 승·몇 패인지 확인할 수 있도록 할 예정입니다. [선택 로그인과 내 게임 전적 명세](docs/supabase-auth-history.md)
+
+다음 미니게임도 추가할 예정입니다. 로그인 제공 방식, 팀전, 카카오톡 공유 버튼은 후속 작업에서 결정합니다.
 
 ## 저장소 구조
 
@@ -69,8 +70,8 @@ pnpm --filter @next-round-call/web exec next dev --hostname 192.168.1.10 --port 
 - [AGENTS.md](AGENTS.md): 코딩 규칙, 앱 경계, 작업 및 검증 절차
 - [방 MVP 명세](docs/room-mvp.md): 첫 기능의 완료 기준
 - `.codex/agents/`: 구현용 `coder`, 독립 검토용 `reviewer`
-- `.agents/skills/`: 방 기능 작업 `$room-flow`, 검증 작업 `$verify-workspace`
+- `.agents/skills/`: 방·참가 흐름은 `$room-flow`, 로그인·개인 전적은 `$supabase-auth-history`, 변경 검증은 `$verify-workspace`
 
 저장소 루트를 Codex에서 열고 아래처럼 시작할 수 있습니다.
 
-> $room-flow 방 생성·초대·게스트 입장부터 구현해줘. room-mvp 명세 범위를 지키고 $verify-workspace로 확인해줘.
+> $supabase-auth-history 로그인한 참가자가 게임별 승패를 확인하는 기능을 구현해줘. $room-flow의 게스트 참가 동선을 유지하고 $verify-workspace로 검증해줘.
