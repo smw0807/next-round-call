@@ -4,12 +4,22 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { NicknameForm } from "../../nickname-form";
 import { enterRoom, requestRoom, RoomApiError, type Room } from "../../room-api";
+import { GamePicker } from "./game-picker";
+import { LiarRound, RoundResult } from "./liar-round";
 import { watchRoom } from "./room-presence";
 
 type LobbyView =
   | { kind: "loading" | "invited" | "checkingJoin" }
   | { kind: "missing"; reason: string }
   | { kind: "member"; room: Room };
+
+/**
+ * 늦게 도착한 이전 단계나 라운드 응답이 현재 세션의 화면을 되돌리는지 확인한다.
+ * @example isOlderRoom(current.room, incoming)
+ */
+const isOlderRoom = (current: Room, incoming: Room) =>
+  current.viewerId === incoming.viewerId && (current.gameRevision > incoming.gameRevision ||
+    (current.phase === "playing" && incoming.phase === "waiting"));
 
 // 초대 링크에는 현재 웹 출처와 방 식별자만 사용한다.
 const InviteLink = ({ roomId }: { roomId: string }) => {
@@ -92,9 +102,7 @@ export const RoomLobby = ({ roomId }: { roomId: string }) => {
       roomId,
       (room) => {
         setView((current) => {
-          // 시작 직전에 보낸 폴링이 늦게 도착해도 대기실로 되돌리지 않는다.
-          if (current.kind === "member" && current.room.viewerId === room.viewerId &&
-              current.room.phase === "playing" && room.phase === "waiting") return current;
+          if (current.kind === "member" && isOlderRoom(current.room, room)) return current;
           return { kind: "member", room };
         });
         setSyncError("");
@@ -146,20 +154,15 @@ export const RoomLobby = ({ roomId }: { roomId: string }) => {
   const isHost = room.participants.some((participant) => participant.id === room.viewerId && participant.isHost);
 
   // 요청 도중 접근 권한이나 접속자가 바뀌었으면 이전 응답을 반영하지 않는다.
-  const showStartedRoom = (startedRoom: Room) => {
+  const applyGameResponse = (updated: Room) => {
     setView((current) => {
-      if (current.kind !== "member" || current.room.viewerId !== startedRoom.viewerId ||
-          current.room.phase === "playing") return current;
-      return { kind: "member", room: startedRoom };
+      if (current.kind !== "member" || current.room.viewerId !== updated.viewerId ||
+          current.room.roomId !== updated.roomId || isOlderRoom(current.room, updated)) return current;
+      return { kind: "member", room: updated };
     });
   };
-
-  return (
-    <main className="panel">
-      <h1 aria-live="polite">{waiting ? "대기실" : "게임 진행 중"}</h1>
-      <p className="intro">{waiting && !isHost
-        ? "방장이 게임을 시작하기를 기다리고 있어요."
-        : "초대 링크를 친구에게 보내 함께 모이세요."}</p>
+  const roomInfo = (
+    <>
       <InviteLink roomId={room.roomId} />
       <section className="members">
         <h2>참가자 <span>{room.participants.length}명</span></h2>
@@ -173,7 +176,30 @@ export const RoomLobby = ({ roomId }: { roomId: string }) => {
           ))}
         </ul>
       </section>
-      {waiting && isHost && <StartGameButton roomId={room.roomId} onStarted={showStartedRoom} />}
+    </>
+  );
+  const { game, previousResult } = room;
+  return (
+    <main className="panel">
+      <h1 aria-live="polite">{waiting ? "대기실" : game ? "단어 라이어" : "게임 선택"}</h1>
+      {waiting && <>
+        <p className="intro">{isHost ? "초대 링크를 친구에게 보내 함께 모이세요." : "방장이 게임을 시작하기를 기다리고 있어요."}</p>
+        {roomInfo}
+        {isHost && <StartGameButton roomId={room.roomId} onStarted={applyGameResponse} />}
+      </>}
+      {!waiting && <>
+        {game ? <LiarRound key={`${room.viewerId}-${game.roundId}`} room={room}
+          isHost={isHost} game={game} onRoom={applyGameResponse} />
+          : <p className="intro">{isHost ? "함께 플레이할 게임을 선택해 주세요." : "방장이 이번 판의 게임을 선택하고 있어요."}</p>}
+        {isHost && (!game || game.stage === "result") &&
+          <GamePicker key={game?.roundId ?? "selection"} room={room} onRoom={applyGameResponse} />}
+        {previousResult && previousResult.roundId !== game?.roundId &&
+          <details key={previousResult.roundId} className="room-details">
+            <summary>지난 판 결과</summary>
+            <RoundResult previous result={previousResult} liarName={`${previousResult.liarNumber}번 ${previousResult.liarNickname}`} />
+          </details>}
+        {game ? <details className="room-details"><summary>방 초대 및 접속자</summary>{roomInfo}</details> : roomInfo}
+      </>}
       {syncError && <p className="error" role="status">{syncError}</p>}
     </main>
   );
