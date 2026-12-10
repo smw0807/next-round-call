@@ -33,6 +33,7 @@ const readText = (input: unknown, limit: number, label: string): string => {
 };
 
 export class LiarGame {
+  readonly kind = "liar";
   readonly roundId = randomUUID();
   private readonly liar: Player;
   private readonly category: string;
@@ -58,13 +59,13 @@ export class LiarGame {
   }
 
   // 승패가 확정되면 시작 시 고정한 명단에서 득점자를 정하고 지난 판의 공개 결과를 만든다.
-  get completedRound(): { result: CompletedLiarRound; winnerIds: Set<string> } | null {
+  get completedRound(): { result: CompletedLiarRound; pointsByParticipantId: ReadonlyMap<string, number> } | null {
     if (!this.result) return null;
     const liarNumber = this.players.indexOf(this.liar) + 1;
     const winners = this.result.winner === "liar" ? [this.liar] : this.players.filter((player) => player.id !== this.liar.id);
     return {
       result: { ...this.result, roundId: this.roundId, liarNickname: this.liar.nickname, liarNumber },
-      winnerIds: new Set(winners.map((player) => player.id)),
+      pointsByParticipantId: new Map(winners.map((player) => [player.id, 1])),
     };
   }
 
@@ -72,7 +73,7 @@ export class LiarGame {
   snapshot(viewerId: string) {
     const role = this.roleOf(viewerId);
     return {
-      kind: "liar" as const,
+      kind: this.kind,
       roundId: this.roundId,
       stage: this.stage,
       players: this.players,

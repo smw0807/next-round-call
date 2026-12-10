@@ -18,11 +18,8 @@ const gatherPlayers = async () => {
   return { path, host, cookies };
 };
 
-// 같은 방에서 새 판을 열고 각 세션에서 확인한 역할과 함께 행동 요청을 준비한다.
-const selectRound = async ({ path, host, cookies }, gameRevision) => {
-  const selected = await request(path + "/games", host, { gameId: "liar", expectedRevision: gameRevision });
-  assert.equal(selected.status, 200);
-  const { game } = await selected.json();
+// 이미 열린 판에서 각 세션이 확인한 역할과 행동 요청을 준비한다.
+const readRound = async ({ path, host, cookies }, game) => {
   const players = [];
   for (const player of game.players) {
     const cookie = cookies.get(player.id);
@@ -33,6 +30,13 @@ const selectRound = async ({ path, host, cookies }, gameRevision) => {
   }
   const act = (cookie, body) => request(`${path}/games/${game.roundId}/actions`, cookie, body);
   return { path, host, game, players, act };
+};
+
+// 진행 중인 경기에서 방장이 같은 게임의 다음 판을 연다.
+const selectRound = async (room, gameRevision) => {
+  const selected = await request(room.path + "/games", room.host, { gameId: "liar", expectedRevision: gameRevision });
+  assert.equal(selected.status, 200);
+  return readRound(room, (await selected.json()).game);
 };
 
 // 새 방에서 첫 판을 시작한다.
@@ -177,6 +181,8 @@ for (const reason of ["correctGuess", "wrongGuess", "tie", "wrongSuspect"]) {
     assert.equal(state.result.liarId, liar.id);
     await act(liar.cookie, { type: "guess", text: "결과 변경 시도" });
     const finished = await (await request(path, host)).json();
+    assert.equal(finished.phase, "playing");
+    assert.deepEqual(finished.finalWinnerIds, []);
     assert.deepEqual(finished.game.result, state.result);
     const winners = reason === "wrongGuess" ? citizens : [liar];
     const losers = reason === "wrongGuess" ? [liar] : citizens;
@@ -217,6 +223,9 @@ test("두 판의 승점을 방별로 한 번씩 쌓고 재접속자와 관전자
   assert.equal(outside.status, 403);
   assert.equal("leaderboard" in (await outside.json()), false);
 
+  const beforeStart = await (await request(path, host)).json();
+  const saved = await request(path + "/target-score", host, { targetScore: 2, expectedRevision: beforeStart.gameRevision });
+  assert.equal(saved.status, 200);
   let current = await (await request(path + "/start", host, {})).json();
   assert.deepEqual(current.leaderboard.map(row => [row.memberNumber, row.rank, row.score]),
     [[1, 1, 0], [2, 1, 0], [3, 1, 0]]);
@@ -257,9 +266,13 @@ test("두 판의 승점을 방별로 한 번씩 쌓고 재접속자와 관전자
       assert.equal(row.score, scores.get(row.id));
       assert.equal(row.rank, 1 + [...scores.values()].filter(score => score > row.score).length);
     }
+    const goalReached = [...scores].filter(([, score]) => score >= 2).map(([id]) => id);
+    assert.equal(settled.phase, round === 0 ? "playing" : "finished");
+    assert.deepEqual(settled.finalWinnerIds, goalReached);
     current = await (await request(path + "/join", away.cookie, { nickname: "재접속" })).json();
     assert.equal(current.viewerId, away.id);
     assert.deepEqual(current.leaderboard, settled.leaderboard);
+    assert.deepEqual(current.finalWinnerIds, settled.finalWinnerIds);
   }
   assert.equal(current.leaderboard[0].score, 2);
   const topPlayer = room.cookies.get(current.leaderboard[0].id);
@@ -268,3 +281,171 @@ test("두 판의 승점을 방별로 한 번씩 쌓고 재접속자와 관전자
     { id: otherRoom.viewerId, nickname: "방장", memberNumber: 1, score: 0, rank: 1 },
   ]);
 });
+
+// 실제 힌트·투표·추측으로 지정한 참가자의 팀이 이기게 한다.
+const finishFor = async ({ players, act }, winnerId) => {
+  const liar = players.find(player => player.role === "liar");
+  for (const player of players) {
+    assert.equal((await act(player.cookie, { type: "clue", text: "한 줄 힌트" })).status, 200);
+  }
+  let last;
+  for (const [index, player] of players.entries()) {
+    const next = players[(index + 1) % players.length];
+    const target = liar.id === winnerId || player === liar ? next : liar;
+    last = await act(player.cookie, { type: "vote", targetId: target.id });
+    assert.equal(last.status, 200);
+  }
+  if (liar.id !== winnerId) {
+    last = await act(liar.cookie, { type: "guess", text: "오답입니다" });
+    assert.equal(last.status, 200);
+  }
+  return last.json();
+};
+
+test("종료한 경기만 방장이 재시작하고 경기별 우승 기록과 방 종합 점수를 이어간다", async () => {
+  const room = await gatherPlayers();
+  const { host, path } = room;
+  const guest = [...room.cookies.values()][1];
+  const outsider = await startGuest();
+  const read = async (cookie) => (await request(path, cookie)).json();
+  const restart = (cookie, revision, changes = {}) => request(path + "/matches", cookie, {
+    gameId: "liar", targetScore: 2, expectedRevision: revision, ...changes,
+  });
+  const initial = await read(host);
+  assert.equal(initial.matchNumber, 1);
+  assert.deepEqual(initial.matchHistory, []);
+  assert.equal((await restart(host, initial.gameRevision)).status, 409);
+  assert.equal((await request(path + "/target-score", host, { targetScore: 1, expectedRevision: initial.gameRevision })).status, 200);
+  const started = await (await request(path + "/start", host, {})).json();
+  const firstRound = await selectRound(room, started.gameRevision);
+  const liar = firstRound.players.find(player => player.role === "liar");
+  await finishFor(firstRound, liar.id);
+  const final = await read(host);
+  const firstRecord = {
+    matchNumber: 1, gameId: "liar", targetScore: 1, winnerIds: [liar.id], leaderboard: final.matchLeaderboard,
+  };
+  assert.equal(final.phase, "finished");
+  assert.deepEqual(final.leaderboard, final.matchLeaderboard);
+  assert.deepEqual(final.matchHistory, [firstRecord]);
+
+  const revision = final.gameRevision;
+  for (const cookie of [undefined, outsider, guest]) {
+    const denied = await restart(cookie, revision);
+    assert.equal(denied.status, 403);
+    assert.ok(!("matchHistory" in (await denied.json())));
+  }
+  for (const changes of [{ gameId: "unknown" }, { targetScore: 0 }, { targetScore: 1.5 }, { targetScore: "2" }]) {
+    assert.equal((await restart(host, revision, changes)).status, 400);
+  }
+  assert.equal((await restart(host, revision - 1)).status, 409);
+  const away = { connectionId: "7".repeat(32) };
+  assert.equal((await request(path + "/leave", guest, away)).status, 204);
+  assert.equal((await restart(host, revision)).status, 409);
+  assert.equal((await request(path + "/join", guest, { nickname: "복귀" })).status, 200);
+  assert.deepEqual(await read(host), final);
+
+  // 첫 경기 뒤 합류한 친구는 두 번째 경기부터 득점한다.
+  const joined = await (await request(path + "/join", outsider, { nickname: "새 참가자" })).json();
+  room.cookies.set(joined.viewerId, outsider);
+  assert.deepEqual(joined.matchHistory, [firstRecord]);
+  const duplicate = await Promise.all([restart(host, revision), restart(host, revision)]);
+  assert.deepEqual(duplicate.map(response => response.status).sort(), [200, 409]);
+  const next = await duplicate.find(response => response.ok).json();
+  assert.equal(next.roomId, initial.roomId);
+  assert.equal(next.phase, "playing");
+  assert.equal(next.matchNumber, 2);
+  assert.equal(next.matchGameId, "liar");
+  assert.equal(next.targetScore, 2);
+  assert.ok(next.gameRevision > revision);
+  assert.notEqual(next.game.roundId, firstRound.game.roundId);
+  assert.deepEqual(next.finalWinnerIds, []);
+  // 폴링 한 번 사이에 재시작해도 모든 세션이 직전 판의 공개 결과를 볼 수 있다.
+  assert.deepEqual(next.previousResult, final.previousResult);
+  assert.deepEqual((await read(guest)).previousResult, final.previousResult);
+  assert.ok(next.matchLeaderboard.every(entry => entry.score === 0));
+  assert.deepEqual(next.leaderboard, joined.leaderboard);
+  assert.equal((await firstRound.act(host, { type: "cancel" })).status, 409);
+  assert.equal((await restart(host, next.gameRevision)).status, 409);
+
+  const mid = await finishFor(await readRound(room, next.game), joined.viewerId);
+  assert.equal(mid.phase, "playing");
+  assert.equal(mid.previousResult.roundId, next.game.roundId);
+  assert.deepEqual(mid.matchHistory, [firstRecord]);
+  const lastRound = await selectRound(room, mid.gameRevision);
+  const end = await finishFor(lastRound, joined.viewerId);
+  assert.equal(end.phase, "finished");
+  assert.ok(end.finalWinnerIds.includes(joined.viewerId));
+  assert.deepEqual(end.matchHistory, [firstRecord, {
+    matchNumber: 2, gameId: "liar", targetScore: 2, winnerIds: end.finalWinnerIds, leaderboard: end.matchLeaderboard,
+  }]);
+  for (const { id, score, rank } of end.leaderboard) {
+    const current = end.matchLeaderboard.find(entry => entry.id === id);
+    assert.equal(score, current.score + (id === liar.id ? 1 : 0));
+    assert.equal(rank, 1 + end.leaderboard.filter(entry => entry.score > score).length);
+  }
+  const formerWinner = await read(room.cookies.get(liar.id));
+  assert.deepEqual(formerWinner.leaderboard, end.leaderboard);
+  assert.deepEqual(formerWinner.matchHistory, end.matchHistory);
+  assert.equal((await restart(host, revision)).status, 409);
+});
+
+for (const side of ["liar", "citizens"]) {
+  test(`목표 1점에 도달하면 최종 승자를 확정하고 방을 종료한다 (${side})`, async () => {
+    const room = await gatherPlayers();
+    const { path, host } = room;
+    const initial = await (await request(path, host)).json();
+    const saved = await request(path + "/target-score", host, { expectedRevision: initial.gameRevision, targetScore: 1 });
+    assert.equal(saved.status, 200);
+    const started = await (await request(path + "/start", host, {})).json();
+    const { players, game, act } = await selectRound(room, started.gameRevision);
+    const liar = players.find(player => player.role === "liar");
+    const citizens = players.filter(player => player.role === "civilian");
+    for (const player of players) {
+      assert.equal((await act(player.cookie, { type: "clue", text: "한 줄 설명" })).status, 200);
+    }
+    for (const [i, player] of players.entries()) {
+      // 동률 투표는 바로 종료되고 라이어 단독 지목은 마지막 추측을 기다린다.
+      const suspect = side === "liar" ? players[(i + 1) % players.length] : player === liar ? citizens[0] : liar;
+      assert.equal((await act(player.cookie, { type: "vote", targetId: suspect.id })).status, 200);
+    }
+    if (side === "citizens") {
+      const guessing = await (await request(path, host)).json();
+      assert.equal(guessing.phase, "playing");
+      assert.deepEqual(guessing.finalWinnerIds, []);
+      const leavingCitizen = citizens[0].cookie;
+      const tab = { connectionId: "e".repeat(32) };
+      assert.equal((await request(path + "/presence", leavingCitizen, tab)).status, 200);
+      assert.equal((await request(path + "/leave", leavingCitizen, tab)).status, 204);
+      const guess = { type: "guess", text: "오답", finalWinnerIds: [liar.id] };
+      const duplicates = await Promise.all([act(liar.cookie, guess), act(liar.cookie, guess)]);
+      assert.deepEqual(duplicates.map(response => response.status).sort(), [200, 409]);
+    }
+    const final = await (await request(path, host)).json();
+    assert.equal(final.targetScore, 1);
+    assert.equal(final.phase, "finished");
+    assert.equal(final.game.stage, "result");
+    assert.equal(final.game.result.winner, side);
+    assert.equal(final.previousResult.roundId, game.roundId);
+    const winningIds = (side === "liar" ? [liar] : citizens).map(player => player.id);
+    assert.deepEqual(final.finalWinnerIds, winningIds);
+    if (side === "citizens") assert.ok(final.participants.every(entry => entry.id !== citizens[0].id));
+    for (const row of final.leaderboard) assert.equal(row.score, winningIds.includes(row.id) ? 1 : 0);
+
+    const version = { expectedRevision: final.gameRevision };
+    assert.equal((await request(path + "/games", host, { gameId: "liar", ...version })).status, 409);
+    assert.equal((await request(path + "/target-score", host, { targetScore: 10, ...version })).status, 409);
+    assert.equal((await act(host, { type: "cancel" })).status, 409);
+    const retry = await request(path + "/start", host, {});
+    assert.equal(retry.status, 200);
+    assert.deepEqual(await retry.json(), final);
+
+    const late = await startGuest();
+    const denied = await request(path, late);
+    assert.equal(denied.status, 403);
+    assert.ok(!("finalWinnerIds" in (await denied.json())));
+    const joined = await (await request(path + "/join", late, { nickname: "관전" })).json();
+    assert.equal(joined.phase, "finished");
+    assert.deepEqual(joined.finalWinnerIds, winningIds);
+    assert.equal(joined.leaderboard.find(row => row.id === joined.viewerId).score, 0);
+  });
+}

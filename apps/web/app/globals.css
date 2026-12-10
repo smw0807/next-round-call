@@ -116,6 +116,8 @@ a { color: var(--accent); }
 .game-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 .game-buttons .primary { width: auto; flex: 1; margin: 0; }
 .game-note { color: var(--muted); font-size: .92rem; }
+.match-target { margin: 18px 0; }
+.match-target p { margin-top: 6px; }
 .panel > .primary + .invite { margin-top: 24px; }
 
 .round-category { margin: 4px 0 18px; color: var(--muted); }
@@ -153,3 +155,21 @@ a { color: var(--accent); }
 .room-ranking td { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .room-ranking small { display: block; color: var(--muted); font-weight: 400; }
 .room-ranking .my-ranking { background: #f6f3ff; }
+
+.room-setup { margin-top: 22px; }
+.room-setup .game-note { margin-top: 8px; }
+.room-target { margin: 6px 0 18px; color: var(--muted); }
+.room-target strong { color: var(--ink); }
+.final-winners { padding: 16px 18px; border-radius: 12px; background: #f2effc; }
+.final-winners h2 { color: var(--accent); }
+.final-winners ul { list-style: none; margin: 8px 0 0; padding: 0; }
+.final-winners li { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 4px 0; }
+.final-winners strong { overflow-wrap: anywhere; }
+.final-winners small { display: block; color: var(--muted); font-weight: 400; }
+.final-winners li > span { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.match-history ol, .match-history ul { list-style: none; padding: 0; margin: 0; }
+.match-history ol > li + li { margin-top: 14px; }
+.match-history h3 { margin: 0; font-size: 1rem; }
+.match-history p, .match-history small { color: var(--muted); font-size: .9rem; }
+.match-history small { margin-left: 4px; font-weight: 400; }
+.match-history strong { overflow-wrap: anywhere; }

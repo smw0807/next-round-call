@@ -1,18 +1,32 @@
 import { randomUUID } from "node:crypto";
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import { LiarGame, type CompletedLiarRound } from "../games/liar/liar-game.js";
+import { applyRoundPoints, rankMembers } from "./room-scoring.js";
 
 type Participant = { id: string; nickname: string; isHost: boolean };
 type Connection = { closed: boolean; expiresAt: number };
 type Membership = {
   participant: Participant;
-  score: number;
+  totalScore: number;
+  matchScore: number;
   joiningUntil: number;
   connections: Map<string, Connection>;
 };
+type CompletedMatch = {
+  matchNumber: number;
+  gameId: LiarGame["kind"];
+  targetScore: number;
+  winnerIds: string[];
+  leaderboard: ReturnType<typeof rankMembers>;
+};
 type Room = {
   id: string;
-  phase: "waiting" | "playing";
+  phase: "waiting" | "playing" | "finished";
+  matchNumber: number;
+  matchGameId: LiarGame["kind"] | null;
+  matchHistory: readonly CompletedMatch[];
+  targetScore: number;
+  finalWinnerIds: string[];
   participantsBySession: Map<string, Membership>;
   game: LiarGame | null;
   gameRevision: number;
@@ -28,7 +42,8 @@ const closedConnectionRetentionMs = 60_000;
  */
 const createMembership = (nickname: string, isHost: boolean): Membership => ({
   participant: { id: randomUUID(), nickname, isHost },
-  score: 0,
+  totalScore: 0,
+  matchScore: 0,
   joiningUntil: Date.now() + presenceTimeoutMs,
   connections: new Map(),
 });
@@ -82,6 +97,30 @@ const parseNickname = (input: unknown): string => {
 const isGameInput = (input: unknown): input is Record<string, unknown> =>
   input !== null && typeof input === "object" && !Array.isArray(input);
 
+/**
+ * 대기실 설정과 새 경기 선택에서 동일한 범위의 목표 점수를 허용한다.
+ * @example const target = parseTargetScore(input.targetScore);
+ */
+const parseTargetScore = (value: unknown): number => {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
+    throw new BadRequestException("목표 점수는 1 이상의 안전한 정수로 입력해 주세요.");
+  }
+  return value;
+};
+
+/**
+ * 요청을 보낸 화면의 상태 번호를 확인해 다른 탭에서 바꾼 설정을 보존한다.
+ * @example requireCurrentRevision(room.gameRevision, input.expectedRevision);
+ */
+const requireCurrentRevision = (current: number, expected: unknown) => {
+  if (typeof expected !== "number" || !Number.isSafeInteger(expected) || expected < 0) {
+    throw new BadRequestException("게임 상태 번호를 확인해 주세요.");
+  }
+  if (current !== expected) {
+    throw new ConflictException("방 상태가 바뀌었어요. 현재 상태를 확인하고 다시 시도해 주세요.");
+  }
+};
+
 @Injectable()
 export class RoomsService {
   private readonly rooms = new Map<string, Room>();
@@ -92,7 +131,8 @@ export class RoomsService {
     const host = createMembership(nickname, true);
     const room: Room = {
       id: randomUUID(), phase: "waiting", participantsBySession: new Map([[session, host]]),
-      game: null, gameRevision: 0, previousResult: null,
+      matchNumber: 1, matchGameId: null, matchHistory: [],
+      targetScore: 3, finalWinnerIds: [], game: null, gameRevision: 0, previousResult: null,
     };
     this.rooms.set(room.id, room);
     return this.snapshot(room, host);
@@ -118,12 +158,31 @@ export class RoomsService {
     return this.snapshot(room, this.requireMember(room, session));
   }
 
-  // 해당 방을 만든 참가자만 게임을 시작할 수 있으며 재시도해도 진행 상태를 유지한다.
-  start(id: string, session?: string) {
+  // 목표 점수는 방장이 게임 시작 전에만 바꿀 수 있다.
+  setTargetScore(id: string, session: string | undefined, input: unknown) {
+    const room = this.findRoom(id);
+    const viewer = this.requireMember(room, session);
+    if (!viewer.participant.isHost) throw new ForbiddenException("방장만 목표 점수를 설정할 수 있어요.");
+    if (room.phase !== "waiting") throw new ConflictException("목표 점수는 게임 시작 전에만 바꿀 수 있어요.");
+    const settings = isGameInput(input) ? input : {};
+    const targetScore = parseTargetScore(settings.targetScore);
+    requireCurrentRevision(room.gameRevision, settings.expectedRevision);
+    if (room.targetScore !== targetScore) {
+      room.targetScore = targetScore;
+      room.gameRevision++;
+    }
+    return this.snapshot(room, viewer);
+  }
+
+  // 방장이 이미 시작한 방에 요청을 재시도하면 종료 여부를 포함한 현재 상태를 반환한다.
+  start(id: string, session?: string, expectedRevision?: unknown) {
     const room = this.findRoom(id);
     const viewer = this.requireMember(room, session);
     if (!viewer.participant.isHost) throw new ForbiddenException("방장만 게임을 시작할 수 있습니다.");
-    room.phase = "playing";
+    if (room.phase === "waiting") {
+      if (expectedRevision !== undefined) requireCurrentRevision(room.gameRevision, expectedRevision);
+      room.phase = "playing";
+    }
     return this.snapshot(room, viewer);
   }
 
@@ -132,21 +191,32 @@ export class RoomsService {
     const room = this.findRoom(id);
     const viewer = this.requireMember(room, session);
     if (!viewer.participant.isHost) throw new ForbiddenException("방장만 게임을 선택할 수 있어요.");
-    if (!isGameInput(input) || input.gameId !== "liar") {
-      throw new BadRequestException("지원하는 게임을 선택해 주세요.");
-    }
-    if (typeof input.expectedRevision !== "number" || !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0) {
-      throw new BadRequestException("게임 상태 번호를 확인해 주세요.");
-    }
-    if (room.phase !== "playing" || room.gameRevision !== input.expectedRevision ||
-        (room.game && room.game.stage !== "result")) {
+    if (room.phase !== "playing" || (room.game && room.game.stage !== "result")) {
       throw new ConflictException("현재 방 상태에서는 새 판을 시작할 수 없어요.");
     }
-    const players = this.presentParticipants(room).map(({ id, nickname }) => ({ id, nickname }));
-    if (players.length < 3 || !players.some((player) => player.id === viewer.participant.id)) {
-      throw new ConflictException("방장을 포함해 3명 이상 접속해야 라이어 게임을 시작할 수 있어요.");
-    }
-    room.game = new LiarGame(players);
+    const game = this.prepareRound(room, viewer, input);
+    room.game = game;
+    room.matchGameId = game.kind;
+    room.gameRevision++;
+    return this.snapshot(room, viewer);
+  }
+
+  // 종료 상태에서 새 경기의 첫 판을 준비할 수 있을 때만 이번 경기 점수와 목표를 바꾼다.
+  startMatch(id: string, session: string | undefined, input: unknown) {
+    const room = this.findRoom(id);
+    const viewer = this.requireMember(room, session);
+    if (!viewer.participant.isHost) throw new ForbiddenException("방장만 새 게임을 시작할 수 있어요.");
+    if (room.phase !== "finished") throw new ConflictException("이번 경기가 끝난 뒤 새 게임을 시작할 수 있어요.");
+    const targetScore = parseTargetScore(isGameInput(input) ? input.targetScore : undefined);
+    const game = this.prepareRound(room, viewer, input);
+
+    for (const member of room.participantsBySession.values()) member.matchScore = 0;
+    room.phase = "playing";
+    room.matchNumber++;
+    room.matchGameId = game.kind;
+    room.targetScore = targetScore;
+    room.finalWinnerIds = [];
+    room.game = game;
     room.gameRevision++;
     return this.snapshot(room, viewer);
   }
@@ -155,6 +225,7 @@ export class RoomsService {
   actInGame(id: string, roundId: string, session: string | undefined, input: unknown) {
     const room = this.findRoom(id);
     const viewer = this.requireMember(room, session);
+    if (room.phase === "finished") throw new ConflictException("최종 승자가 정해져 게임이 끝났어요.");
     const game = room.game;
     if (!game || game.roundId !== roundId) throw new ConflictException("현재 진행 중인 판을 확인해 주세요.");
     if (!isGameInput(input)) throw new BadRequestException("게임 행동을 확인해 주세요.");
@@ -214,28 +285,37 @@ export class RoomsService {
       .map((member) => member.participant);
   }
 
+  // 첫 판과 후속 판의 입력·접속 조건을 공통으로 검사하고 공개 가능한 참가자 정보만 게임에 전달한다.
+  private prepareRound(room: Room, viewer: Membership, input: unknown) {
+    if (!isGameInput(input) || input.gameId !== "liar") {
+      throw new BadRequestException("지원하는 게임을 선택해 주세요.");
+    }
+    requireCurrentRevision(room.gameRevision, input.expectedRevision);
+    if (room.phase === "playing" && room.matchGameId !== null && room.matchGameId !== input.gameId) {
+      throw new ConflictException("이번 경기에서 선택한 게임으로 다음 판을 시작해 주세요.");
+    }
+    const players = this.presentParticipants(room).map(({ id, nickname }) => ({ id, nickname }));
+    if (players.length < 3 || !players.some((player) => player.id === viewer.participant.id)) {
+      throw new ConflictException("방장을 포함해 3명 이상 접속해야 라이어 게임을 시작할 수 있어요.");
+    }
+    return new LiarGame(players);
+  }
+
   // 마지막으로 정산한 판의 ID와 점수를 함께 갱신해 재시도에도 같은 결과를 유지한다.
   private settleRound(room: Room, game: LiarGame) {
     const completed = game.completedRound;
     if (!completed || room.previousResult?.roundId === completed.result.roundId) return;
-    for (const member of room.participantsBySession.values()) {
-      if (completed.winnerIds.has(member.participant.id)) member.score += 1;
+    const finalWinnerIds = applyRoundPoints(room.participantsBySession.values(), completed.pointsByParticipantId, room.targetScore);
+    if (finalWinnerIds.length > 0) {
+      room.finalWinnerIds = finalWinnerIds;
+      room.phase = "finished";
+      const finishedMatch: CompletedMatch = {
+        matchNumber: room.matchNumber, gameId: game.kind, targetScore: room.targetScore,
+        winnerIds: finalWinnerIds, leaderboard: rankMembers(room.participantsBySession.values(), "matchScore"),
+      };
+      room.matchHistory = [...room.matchHistory, finishedMatch];
     }
     room.previousResult = completed.result;
-  }
-
-  // 접속이 끊겨도 방 멤버십과 최초 입장 순번은 유지되며, 같은 점수에는 같은 순위를 매긴다.
-  private leaderboard(room: Room) {
-    const entries = [...room.participantsBySession.values()]
-      .map(({ participant, score }, index) => ({
-        id: participant.id, nickname: participant.nickname, memberNumber: index + 1, score,
-      }))
-      .sort((a, b) => b.score - a.score || a.memberNumber - b.memberNumber);
-    let rank = 0;
-    return entries.map((entry, index) => {
-      if (entry.score !== entries[index - 1]?.score) rank = index + 1;
-      return { ...entry, rank };
-    });
   }
 
   // 응답은 요청자의 세션에 맞춰 구성하고 라운드 내부의 전체 역할·투표 정보는 보관한다.
@@ -243,7 +323,10 @@ export class RoomsService {
     const viewerId = viewer.participant.id;
     return {
       roomId: room.id, phase: room.phase, viewerId, participants: this.presentParticipants(room),
-      leaderboard: this.leaderboard(room),
+      targetScore: room.targetScore, finalWinnerIds: room.finalWinnerIds,
+      matchNumber: room.matchNumber, matchGameId: room.matchGameId, matchHistory: room.matchHistory,
+      matchLeaderboard: rankMembers(room.participantsBySession.values(), "matchScore"),
+      leaderboard: rankMembers(room.participantsBySession.values(), "totalScore"),
       gameRevision: room.gameRevision, game: room.game?.snapshot(viewerId) ?? null, previousResult: room.previousResult,
     };
   }

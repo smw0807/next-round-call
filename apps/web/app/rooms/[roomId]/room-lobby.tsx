@@ -3,10 +3,12 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { NicknameForm } from "../../nickname-form";
-import { enterRoom, requestRoom, RoomApiError, type Room } from "../../room-api";
+import { enterRoom, RoomApiError, type Room } from "../../room-api";
 import { GamePicker } from "./game-picker";
+import { gameOptions } from "./game-options";
 import { LiarRound, RoundResult } from "./liar-round";
 import { RoomLeaderboard } from "./room-leaderboard";
+import { RoomSetup } from "./room-setup";
 import { watchRoom } from "./room-presence";
 
 type LobbyView =
@@ -21,7 +23,7 @@ type LobbyView =
 const isOlderRoom = (current: Room, incoming: Room) =>
   current.viewerId === incoming.viewerId && (current.gameRevision > incoming.gameRevision ||
     current.leaderboard.length > incoming.leaderboard.length ||
-    (current.phase === "playing" && incoming.phase === "waiting"));
+    (current.phase !== "waiting" && incoming.phase === "waiting"));
 
 // 초대 링크에는 현재 웹 출처와 방 식별자만 사용한다.
 const InviteLink = ({ roomId }: { roomId: string }) => {
@@ -55,40 +57,6 @@ const InviteLink = ({ roomId }: { roomId: string }) => {
       </div>
       <p className="feedback" role="status">{feedback}</p>
     </section>
-  );
-};
-
-// 방장이 보낸 시작 요청의 결과를 표시한다. 응답이 유실돼도 방 폴링은 계속된다.
-const StartGameButton = ({ roomId, onStarted }: { roomId: string; onStarted: (room: Room) => void }) => {
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState("");
-
-  // 서버에서 시작을 확인한 뒤 대기실에 결과를 반영한다.
-  const startGame = async () => {
-    if (pending) return;
-    setPending(true);
-    setError("");
-    try {
-      const room = await requestRoom(`/api/rooms/${encodeURIComponent(roomId)}/start`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
-      });
-      onStarted(room);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "게임을 시작할 수 없어요. 다시 시도해 주세요.");
-    } finally {
-      setPending(false);
-    }
-  };
-
-  return (
-    <>
-      <button type="button" className="primary" disabled={pending} onClick={startGame}>
-        {pending ? "게임 시작 중…" : "게임 시작"}
-      </button>
-      {error && <p className="error" role="alert">{error}</p>}
-    </>
   );
 };
 
@@ -153,6 +121,7 @@ export const RoomLobby = ({ roomId }: { roomId: string }) => {
   }
   const { room } = view;
   const waiting = room.phase === "waiting";
+  const finished = room.phase === "finished";
   const isHost = room.participants.some((participant) => participant.id === room.viewerId && participant.isHost);
 
   // 요청 도중 접근 권한이나 접속자가 바뀌었으면 이전 응답을 반영하지 않는다.
@@ -183,18 +152,20 @@ export const RoomLobby = ({ roomId }: { roomId: string }) => {
   const { game, previousResult } = room;
   return (
     <main className="panel">
-      <h1 aria-live="polite">{waiting ? "대기실" : game ? "단어 라이어" : "게임 선택"}</h1>
+      <h1 aria-live="polite">{finished ? "최종 결과" : waiting ? "대기실" : room.matchGameId ? gameOptions[room.matchGameId].title : "게임 선택"}</h1>
+      {(!waiting || !isHost) && <p className="room-target">{room.matchNumber}번째 경기 · 목표 점수 <strong>{room.targetScore}점</strong></p>}
       {waiting && <>
         <p className="intro">{isHost ? "초대 링크를 친구에게 보내 함께 모이세요." : "방장이 게임을 시작하기를 기다리고 있어요."}</p>
         {roomInfo}
-        {isHost && <StartGameButton roomId={room.roomId} onStarted={applyGameResponse} />}
+        {isHost && <RoomSetup key={room.viewerId} room={room} onRoom={applyGameResponse} />}
       </>}
-      {!waiting && <>
+      {room.phase === "playing" && <>
         {game ? <LiarRound key={`${room.viewerId}-${game.roundId}`} room={room}
           isHost={isHost} game={game} onRoom={applyGameResponse} />
-          : <p className="intro">{isHost ? "함께 플레이할 게임을 선택해 주세요." : "방장이 이번 판의 게임을 선택하고 있어요."}</p>}
+          : <p className="intro">{room.matchGameId ? "다음 판을 기다리고 있어요." :
+            isHost ? "함께 플레이할 게임을 선택해 주세요." : "방장이 이번 경기의 게임을 선택하고 있어요."}</p>}
         {isHost && (!game || game.stage === "result") &&
-          <GamePicker key={game?.roundId ?? "selection"} room={room} onRoom={applyGameResponse} />}
+          <GamePicker key={game?.roundId ?? room.matchNumber} room={room} onRoom={applyGameResponse} />}
         {previousResult && previousResult.roundId !== game?.roundId &&
           <details key={previousResult.roundId} className="room-details">
             <summary>지난 판 결과</summary>
@@ -203,7 +174,17 @@ export const RoomLobby = ({ roomId }: { roomId: string }) => {
           </details>}
         {game ? <details className="room-details"><summary>방 초대 및 접속자</summary>{roomInfo}</details> : roomInfo}
       </>}
-      <RoomLeaderboard leaderboard={room.leaderboard} viewerId={room.viewerId} />
+      <RoomLeaderboard room={room}>
+        {finished && isHost && <GamePicker key={room.matchNumber} room={room} onRoom={applyGameResponse} />}
+      </RoomLeaderboard>
+      {finished && <>
+        {previousResult && <details className="room-details">
+          <summary>마지막 판 결과</summary>
+          <RoundResult result={previousResult} leaderboard={room.leaderboard}
+            liarTurnName={`${previousResult.liarNumber}번 ${previousResult.liarNickname}`} />
+        </details>}
+        <details className="room-details"><summary>방 초대 및 접속자</summary>{roomInfo}</details>
+      </>}
       {syncError && <p className="error" role="status">{syncError}</p>}
     </main>
   );

@@ -22,6 +22,7 @@ export const useGameMutation = (roomId: string, revision: number, onRoom: (room:
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
       });
       onRoom(updated);
+      return updated;
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "요청을 처리하지 못했어요. 다시 시도해 주세요.";
       setFailure({ revision, message });
