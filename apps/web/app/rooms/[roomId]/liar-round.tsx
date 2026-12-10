@@ -1,8 +1,8 @@
 import { useState, type FormEvent } from "react";
-import type { LiarGame, LiarOutcome, Room } from "../../room-api";
+import type { LiarGame, LiarResult, Room } from "../../room-api";
 import { useGameMutation } from "./use-game-mutation";
 
-const resultReasons: Record<LiarOutcome["reason"], string> = {
+const resultReasons: Record<LiarResult["reason"], string> = {
   tie: "최다 득표자가 동률이라 라이어가 살아남았어요.",
   wrongSuspect: "시민이 최다 득표를 받아 라이어가 살아남았어요.",
   correctGuess: "지목된 라이어가 마지막에 제시어를 맞혀 역전했어요.",
@@ -10,21 +10,29 @@ const resultReasons: Record<LiarOutcome["reason"], string> = {
 };
 
 // 이번 판의 승패와 지난 판의 공개 기록에 같은 판정 설명을 사용한다.
-export const RoundResult = ({ result, liarName, previous = false }: {
-  result: LiarOutcome;
-  liarName: string;
+export const RoundResult = ({ result, liarTurnName, leaderboard, previous = false }: {
+  result: LiarResult;
+  liarTurnName: string;
+  leaderboard: Room["leaderboard"];
   previous?: boolean;
-}) => (
-  <section className="round-result" aria-live={previous ? undefined : "polite"}>
-    <h2>{previous && "지난 판 · "}{result.winner === "liar" ? "라이어 승리" : "시민 승리"}</h2>
-    <p>{resultReasons[result.reason]}</p>
-    <dl>
-      <div><dt>라이어</dt><dd>{liarName}</dd></div>
-      <div><dt>{previous ? "지난 판 제시어" : "제시어"}</dt><dd>{result.word}</dd></div>
-      <div><dt>마지막 추측</dt><dd>{result.guess ?? "없음"}</dd></div>
-    </dl>
-  </section>
-);
+}) => {
+  const liar = leaderboard.find((entry) => entry.id === result.liarId);
+  const sharedNickname = liar && leaderboard.some((entry) => entry.id !== liar.id && entry.nickname === liar.nickname);
+  const liarLabel = sharedNickname ? `발언 ${liarTurnName} (입장 ${liar.memberNumber}번)` : liarTurnName;
+  return (
+    <section className="round-result" aria-live={previous ? undefined : "polite"}>
+      <h2>{previous && "지난 판 · "}{result.winner === "liar" ? "라이어 승리" : "시민 승리"}</h2>
+      <p>{resultReasons[result.reason]}</p>
+      <dl>
+        <div><dt>라이어</dt><dd>{liarLabel}</dd></div>
+        <div><dt>{previous ? "지난 판 제시어" : "제시어"}</dt><dd>{result.word}</dd></div>
+        <div><dt>마지막 추측</dt><dd>{result.guess ?? "없음"}</dd></div>
+        <div><dt>획득 점수</dt><dd>{result.winner === "liar" ? "라이어 +1점" : "시민 각 +1점"}</dd></div>
+      </dl>
+      {!previous && <a href="#room-ranking-title">방 순위 보기</a>}
+    </section>
+  );
+};
 
 // 한 화면을 다른 사람에게 보여 주더라도 역할 카드는 본인이 눌러야 열린다.
 const RoleCard = ({ game }: { game: LiarGame }) => {
@@ -132,7 +140,7 @@ export const LiarRound = ({ room, isHost, game, onRoom }: {
           <WordForm guess pending={pending} onSubmit={(text) => void submit(endpoint, { type: "guess", text })} />}
       </section>}
 
-      {result && <RoundResult result={result} liarName={playerName(result.liarId)} />}
+      {result && <RoundResult result={result} liarTurnName={playerName(result.liarId)} leaderboard={room.leaderboard} />}
 
       <section className="round-section">
         <h2>힌트 목록</h2>

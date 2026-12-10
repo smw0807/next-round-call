@@ -142,3 +142,14 @@ a { color: var(--accent); }
 .room-details { margin-top: 24px; padding-top: 14px; border-top: 1px solid var(--line); }
 .room-details summary { cursor: pointer; font-weight: 700; color: var(--muted); }
 .room-details[open] summary { margin-bottom: 14px; }
+
+.round-result > a { display: inline-block; margin-top: 12px; }
+.room-ranking { margin-top: 28px; padding-top: 22px; border-top: 1px solid var(--line); }
+.room-ranking table { width: 100%; margin-top: 12px; border-collapse: collapse; text-align: left; }
+.room-ranking th, .room-ranking td { padding: 9px 6px; border-bottom: 1px solid var(--line); }
+.room-ranking thead { font-size: .85rem; color: var(--muted); }
+.room-ranking th[scope="row"] { overflow-wrap: anywhere; }
+.room-ranking th:last-child, .room-ranking td:last-child { text-align: right; }
+.room-ranking td { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.room-ranking small { display: block; color: var(--muted); font-weight: 400; }
+.room-ranking .my-ranking { background: #f6f3ff; }

@@ -6,6 +6,7 @@ import { NicknameForm } from "../../nickname-form";
 import { enterRoom, requestRoom, RoomApiError, type Room } from "../../room-api";
 import { GamePicker } from "./game-picker";
 import { LiarRound, RoundResult } from "./liar-round";
+import { RoomLeaderboard } from "./room-leaderboard";
 import { watchRoom } from "./room-presence";
 
 type LobbyView =
@@ -14,11 +15,12 @@ type LobbyView =
   | { kind: "member"; room: Room };
 
 /**
- * 늦게 도착한 이전 단계나 라운드 응답이 현재 세션의 화면을 되돌리는지 확인한다.
+ * 늦게 도착한 응답이 라운드를 되돌리거나 방에 등록된 순위 명단을 줄이는지 확인한다.
  * @example isOlderRoom(current.room, incoming)
  */
 const isOlderRoom = (current: Room, incoming: Room) =>
   current.viewerId === incoming.viewerId && (current.gameRevision > incoming.gameRevision ||
+    current.leaderboard.length > incoming.leaderboard.length ||
     (current.phase === "playing" && incoming.phase === "waiting"));
 
 // 초대 링크에는 현재 웹 출처와 방 식별자만 사용한다.
@@ -196,10 +198,12 @@ export const RoomLobby = ({ roomId }: { roomId: string }) => {
         {previousResult && previousResult.roundId !== game?.roundId &&
           <details key={previousResult.roundId} className="room-details">
             <summary>지난 판 결과</summary>
-            <RoundResult previous result={previousResult} liarName={`${previousResult.liarNumber}번 ${previousResult.liarNickname}`} />
+            <RoundResult previous result={previousResult} leaderboard={room.leaderboard}
+              liarTurnName={`${previousResult.liarNumber}번 ${previousResult.liarNickname}`} />
           </details>}
         {game ? <details className="room-details"><summary>방 초대 및 접속자</summary>{roomInfo}</details> : roomInfo}
       </>}
+      <RoomLeaderboard leaderboard={room.leaderboard} viewerId={room.viewerId} />
       {syncError && <p className="error" role="status">{syncError}</p>}
     </main>
   );
