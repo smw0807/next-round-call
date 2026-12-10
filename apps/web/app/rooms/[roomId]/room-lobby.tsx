@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { NicknameForm } from "../../nickname-form";
-import { enterRoom, RoomApiError, type Room } from "../../room-api";
+import { enterRoom, requestRoom, RoomApiError, type Room } from "../../room-api";
 import { watchRoom } from "./room-presence";
 
 type LobbyView =
@@ -46,6 +46,40 @@ const InviteLink = ({ roomId }: { roomId: string }) => {
   );
 };
 
+// 방장이 보낸 시작 요청의 결과를 표시한다. 응답이 유실돼도 방 폴링은 계속된다.
+const StartGameButton = ({ roomId, onStarted }: { roomId: string; onStarted: (room: Room) => void }) => {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+
+  // 서버에서 시작을 확인한 뒤 대기실에 결과를 반영한다.
+  const startGame = async () => {
+    if (pending) return;
+    setPending(true);
+    setError("");
+    try {
+      const room = await requestRoom(`/api/rooms/${encodeURIComponent(roomId)}/start`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      onStarted(room);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "게임을 시작할 수 없어요. 다시 시도해 주세요.");
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return (
+    <>
+      <button type="button" className="primary" disabled={pending} onClick={startGame}>
+        {pending ? "게임 시작 중…" : "게임 시작"}
+      </button>
+      {error && <p className="error" role="alert">{error}</p>}
+    </>
+  );
+};
+
 // 방을 열거나 재접속할 때 API에서 이 세션이 볼 수 있는 상태를 다시 읽는다.
 export const RoomLobby = ({ roomId }: { roomId: string }) => {
   const [view, setView] = useState<LobbyView>({ kind: "loading" });
@@ -57,7 +91,12 @@ export const RoomLobby = ({ roomId }: { roomId: string }) => {
     return watchRoom(
       roomId,
       (room) => {
-        setView({ kind: "member", room });
+        setView((current) => {
+          // 시작 직전에 보낸 폴링이 늦게 도착해도 대기실로 되돌리지 않는다.
+          if (current.kind === "member" && current.room.viewerId === room.viewerId &&
+              current.room.phase === "playing" && room.phase === "waiting") return current;
+          return { kind: "member", room };
+        });
         setSyncError("");
       },
       (error) => {
@@ -103,10 +142,24 @@ export const RoomLobby = ({ roomId }: { roomId: string }) => {
     return <main className="panel"><h1>대기실</h1><p role="status">{syncError || "방을 확인하고 있어요…"}</p></main>;
   }
   const { room } = view;
+  const waiting = room.phase === "waiting";
+  const isHost = room.participants.some((participant) => participant.id === room.viewerId && participant.isHost);
+
+  // 요청 도중 접근 권한이나 접속자가 바뀌었으면 이전 응답을 반영하지 않는다.
+  const showStartedRoom = (startedRoom: Room) => {
+    setView((current) => {
+      if (current.kind !== "member" || current.room.viewerId !== startedRoom.viewerId ||
+          current.room.phase === "playing") return current;
+      return { kind: "member", room: startedRoom };
+    });
+  };
+
   return (
     <main className="panel">
-      <h1>대기실</h1>
-      <p className="intro">초대 링크를 친구에게 보내 함께 모이세요.</p>
+      <h1 aria-live="polite">{waiting ? "대기실" : "게임 진행 중"}</h1>
+      <p className="intro">{waiting && !isHost
+        ? "방장이 게임을 시작하기를 기다리고 있어요."
+        : "초대 링크를 친구에게 보내 함께 모이세요."}</p>
       <InviteLink roomId={room.roomId} />
       <section className="members">
         <h2>참가자 <span>{room.participants.length}명</span></h2>
@@ -120,6 +173,7 @@ export const RoomLobby = ({ roomId }: { roomId: string }) => {
           ))}
         </ul>
       </section>
+      {waiting && isHost && <StartGameButton roomId={room.roomId} onStarted={showStartedRoom} />}
       {syncError && <p className="error" role="status">{syncError}</p>}
     </main>
   );

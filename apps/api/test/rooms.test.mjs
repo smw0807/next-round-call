@@ -41,6 +41,7 @@ const createRoom = async (cookie) => {
   const response = await request("/rooms", cookie, { nickname: "  방장  " });
   assert.equal(response.status, 201);
   const room = await response.json();
+  assert.equal(room.phase, "waiting");
   assert.deepEqual(room.participants, [{ id: room.viewerId, nickname: "방장", isHost: true }]);
   return room;
 };
@@ -186,4 +187,54 @@ test("미참가자는 접속을 변경할 수 없고 참가자도 다른 세션�
   await request(`${path}/leave`, guest, hostTab);
   const afterLeave = await (await request(path, host)).json();
   assert.deepEqual(afterLeave.participants.map(({ nickname }) => nickname), ["방장", "친구"]);
+});
+
+test("게임 시작 권한은 해당 방의 방장 세션으로 확인한다", async () => {
+  const host = await startGuest();
+  const guest = await startGuest();
+  const otherHost = await startGuest();
+  const room = await createRoom(host);
+  await createRoom(otherHost);
+  const path = `/rooms/${room.roomId}`;
+  await request(`${path}/join`, guest, { nickname: "친구" });
+
+  // 폼 전송 형식은 방장의 유효한 쿠키가 있어도 시작 동작을 수행하지 않는다.
+  const formRequest = await fetch(`${baseUrl}${path}/start`, {
+    method: "POST",
+    headers: { cookie: host },
+    body: new URLSearchParams(),
+  });
+  assert.equal(formRequest.status, 415);
+  for (const cookie of [undefined, otherHost, guest]) {
+    const response = await request(`${path}/start`, cookie, { isHost: true, viewerId: room.viewerId });
+    assert.equal(response.status, 403);
+    assert.ok(!("participants" in await response.json()));
+  }
+  assert.equal((await (await request(path, host)).json()).phase, "waiting");
+  assert.equal((await request("/rooms/missing/start", host, {})).status, 404);
+});
+
+test("방장의 동시 시작 요청은 같은 진행 상태를 반환하고 입장·재접속 후에도 유지된다", async () => {
+  const host = await startGuest();
+  const guest = await startGuest();
+  const room = await createRoom(host);
+  const path = `/rooms/${room.roomId}`;
+  const start = () => request(`${path}/start`, host, {});
+
+  // 방장이 혼자 시작하거나 다른 탭에서 동시에 눌러도 한 번만 전환된다.
+  const started = { ...room, phase: "playing" };
+  for (const response of await Promise.all([start(), start()])) {
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), started);
+  }
+  assert.deepEqual(await (await request(path, host)).json(), started);
+  const joined = await (await request(`${path}/join`, guest, { nickname: "친구" })).json();
+  assert.equal(joined.phase, "playing");
+  const connection = { connectionId: "d".repeat(32) };
+  assert.deepEqual(await (await request(`${path}/presence`, guest, connection)).json(), joined);
+  assert.equal((await request(`${path}/leave`, guest, connection)).status, 204);
+  const reconnected = await request(`${path}/presence`, guest, { connectionId: "e".repeat(32) });
+  assert.deepEqual(await reconnected.json(), joined);
+  assert.equal((await request(`${path}/start`, guest, {})).status, 403);
+  assert.deepEqual(await (await start()).json(), { ...joined, viewerId: room.viewerId });
 });
