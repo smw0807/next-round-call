@@ -8,7 +8,7 @@ type Membership = {
   joiningUntil: number;
   connections: Map<string, Connection>;
 };
-type Room = { id: string; participantsBySession: Map<string, Membership> };
+type Room = { id: string; phase: "waiting" | "playing"; participantsBySession: Map<string, Membership> };
 
 const presenceTimeoutMs = 15_000;
 const closedConnectionRetentionMs = 60_000;
@@ -73,7 +73,7 @@ export class RoomsService {
   create(session: string, input: unknown) {
     const nickname = parseNickname(input);
     const host = createMembership(nickname, true);
-    const room = { id: randomUUID(), participantsBySession: new Map([[session, host]]) };
+    const room: Room = { id: randomUUID(), phase: "waiting", participantsBySession: new Map([[session, host]]) };
     this.rooms.set(room.id, room);
     return this.snapshot(room, host);
   }
@@ -96,6 +96,15 @@ export class RoomsService {
   read(id: string, session?: string) {
     const room = this.findRoom(id);
     return this.snapshot(room, this.requireMember(room, session));
+  }
+
+  // 해당 방을 만든 참가자만 게임을 시작할 수 있으며 재시도해도 진행 상태를 유지한다.
+  start(id: string, session?: string) {
+    const room = this.findRoom(id);
+    const viewer = this.requireMember(room, session);
+    if (!viewer.participant.isHost) throw new ForbiddenException("방장만 게임을 시작할 수 있습니다.");
+    room.phase = "playing";
+    return this.snapshot(room, viewer);
   }
 
   // 현재 문서의 접속만 갱신하고 최근에 닫힌 문서의 지연 요청은 무시한다.
@@ -140,6 +149,6 @@ export class RoomsService {
     const participants = [...room.participantsBySession.values()]
       .filter((member) => isPresent(member, now))
       .map((member) => member.participant);
-    return { roomId: room.id, viewerId: viewer.participant.id, participants };
+    return { roomId: room.id, phase: room.phase, viewerId: viewer.participant.id, participants };
   }
 }

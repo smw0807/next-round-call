@@ -1,7 +1,12 @@
 import { withGuestSessionLock } from "./guest-session-lock";
 
 export type Participant = { id: string; nickname: string; isHost: boolean };
-export type Room = { roomId: string; viewerId: string; participants: Participant[] };
+export type Room = {
+  roomId: string;
+  viewerId: string;
+  phase: "waiting" | "playing";
+  participants: Participant[];
+};
 
 export class RoomApiError extends Error {
   constructor(readonly status: number, message: string) {
@@ -61,10 +66,11 @@ const request = async (path: string, options: RequestInit) => {
 export const requestRoom = async (path: string, options: RequestInit): Promise<Room> => {
   const body = await request(path, options);
   if (!isRecord(body) || typeof body.roomId !== "string" || typeof body.viewerId !== "string" ||
+      (body.phase !== "waiting" && body.phase !== "playing") ||
       !Array.isArray(body.participants) || !body.participants.every(isParticipant)) {
     throw new Error("방 정보를 읽을 수 없어요. 잠시 후 다시 시도해 주세요.");
   }
-  return { roomId: body.roomId, viewerId: body.viewerId, participants: body.participants };
+  return { roomId: body.roomId, viewerId: body.viewerId, phase: body.phase, participants: body.participants };
 };
 
 /**

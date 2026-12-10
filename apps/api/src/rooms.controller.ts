@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Header, Headers, HttpCode, Param, Post } from "@nestjs/common";
+import { Body, Controller, Get, Header, Headers, HttpCode, Param, Post, UnsupportedMediaTypeException } from "@nestjs/common";
 import { GuestSessions } from "./guest-sessions.js";
 import { RoomsService } from "./rooms.service.js";
 
@@ -30,6 +30,22 @@ export class RoomsController {
   @Header("Cache-Control", "private, no-store")
   read(@Param("roomId") roomId: string, @Headers("cookie") cookies: string | undefined) {
     return this.rooms.read(roomId, this.sessions.find(cookies));
+  }
+
+  // 요청자의 서버 세션으로 방장 권한을 확인하고 현재 방의 게임을 시작한다.
+  @Post(":roomId/start")
+  @HttpCode(200)
+  @Header("Cache-Control", "private, no-store")
+  start(
+    @Param("roomId") roomId: string,
+    @Headers("cookie") cookies: string | undefined,
+    @Headers("content-type") contentType: string | undefined,
+  ) {
+    // 다른 출처의 HTML 폼이 방장 쿠키만으로 게임을 시작하지 못하도록 JSON 요청만 받는다.
+    if (contentType?.split(";")[0].trim().toLowerCase() !== "application/json") {
+      throw new UnsupportedMediaTypeException("게임 시작은 JSON 요청으로 보내 주세요.");
+    }
+    return this.rooms.start(roomId, this.sessions.find(cookies));
   }
 
   // 대기실 하나의 접속을 갱신하고 현재 접속 중인 참가자 목록을 돌려준다.
