@@ -1,11 +1,8 @@
 import { Module } from "@nestjs/common";
-import { GuestSessionController, GuestSessions } from "./guest-sessions.js";
-import { HealthController } from "./health.controller.js";
-import { RoomsController } from "./rooms.controller.js";
-import { RoomsService } from "./rooms.service.js";
+import { HealthModule } from "./health/health.module.js";
+import { RoomsModule } from "./rooms/rooms.module.js";
 
 @Module({
-  controllers: [HealthController, GuestSessionController, RoomsController],
-  providers: [GuestSessions, RoomsService],
+  imports: [HealthModule, RoomsModule],
 })
 export class AppModule {}

@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Header, Headers, HttpCode, Param, Post, UnsupportedMediaTypeException } from "@nestjs/common";
-import { GuestSessions } from "./guest-sessions.js";
+import { GuestSessionsService } from "../guest-sessions/guest-sessions.service.js";
 import { RoomsService } from "./rooms.service.js";
 
 /**
@@ -14,7 +14,7 @@ const requireJson = (contentType: string | undefined) => {
 
 @Controller("rooms")
 export class RoomsController {
-  constructor(private readonly rooms: RoomsService, private readonly sessions: GuestSessions) {}
+  constructor(private readonly rooms: RoomsService, private readonly sessions: GuestSessionsService) {}
 
   // 현재 게스트가 방장인 방을 만든다.
   @Post()
