@@ -1,43 +1,60 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { Room } from "../../room-api";
+import { parseTargetScore, type GameId, type Room } from "../../room-api";
+import { gameOptions } from "./game-options";
 import { useGameMutation } from "./use-game-mutation";
 
-const games = [
-  { id: "liar", title: "단어 라이어", minimumPlayers: 3, description: "한 명씩 힌트를 남기고, 제시어를 모르는 라이어를 투표로 찾아보세요." },
-];
-
-// 방장이 이번 판에 진행할 게임을 고르고 실제 접속 인원을 확인한다.
+// 첫 판과 새 경기에서는 게임을 고르고, 한 경기를 이어가는 동안은 같은 게임의 다음 판을 연다.
 export const GamePicker = ({ room, onRoom }: { room: Room; onRoom: (room: Room) => void }) => {
   const dialog = useRef<HTMLDialogElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
-  const [selectedId, setSelectedId] = useState("");
+  const [selectedId, setSelectedId] = useState<GameId | null>(null);
+  const [target, setTarget] = useState(String(room.targetScore));
   const { submit, pending, error } = useGameMutation(room.roomId, room.gameRevision, onRoom);
-  const selected = games.find((game) => game.id === selectedId);
+  const rematch = room.phase === "finished";
+  const continuingId = rematch ? null : room.matchGameId;
+  const gameId = continuingId ?? selectedId;
+  const selected = gameId && gameOptions[gameId];
   const count = room.participants.length;
-  const canStart = selected !== undefined && count >= selected.minimumPlayers;
-  const autoOpen = room.game === null;
+  const playersNeeded = selected ? Math.max(0, selected.minimumPlayers - count) : 0;
+  const targetScore = rematch ? parseTargetScore(target) : room.targetScore;
+  const canStart = selected && playersNeeded === 0 && targetScore !== null && !pending;
+  const autoOpen = !rematch && !continuingId;
 
   useEffect(() => {
     if (autoOpen && !dialog.current?.open) dialog.current?.showModal();
   }, [autoOpen]);
 
-  // 다이얼로그를 연 뒤 다른 탭에서 시작한 판을 덮어쓰지 않도록 버전을 함께 보낸다.
+  // 방장이 확인한 상태가 여전히 유효해야 현재 멤버로 경기나 다음 판을 열 수 있다.
   const startRound = (event: FormEvent) => {
     event.preventDefault();
-    if (canStart) void submit("games", { gameId: selected.id, expectedRevision: room.gameRevision });
+    if (!canStart) return;
+    const selection = { gameId, expectedRevision: room.gameRevision };
+    if (rematch) void submit("matches", { ...selection, targetScore });
+    else void submit("games", selection);
   };
 
+  const availability = <p className="game-note" role="status">현재 {count}명 접속 중
+    {playersNeeded > 0 && ` · ${playersNeeded}명이 더 필요해요.`}</p>;
+  if (continuingId) {
+    return (
+      <form onSubmit={startRound}>
+        <button type="submit" className="primary" disabled={!canStart}>{pending ? "시작 중…" : "다음 판 시작"}</button>
+        {playersNeeded > 0 && availability}
+        {error && <p className="error" role="alert">{error}</p>}
+      </form>
+    );
+  }
+
+  const title = rematch ? "새 게임 선택" : "게임 선택";
   return (
     <>
-      <button ref={opener} type="button" className="primary" onClick={() => dialog.current?.showModal()}>
-        {room.game ? "다음 게임 선택" : "게임 선택"}
-      </button>
+      <button ref={opener} type="button" className="primary" onClick={() => dialog.current?.showModal()}>{title}</button>
       <dialog className="game-modal" ref={dialog} aria-labelledby="game-picker-title" onClose={() => opener.current?.focus()}>
-        <h2 id="game-picker-title">게임 선택</h2>
+        <h2 id="game-picker-title">{title}</h2>
         <form onSubmit={startRound}>
           <fieldset className="game-options" disabled={pending}>
-            <legend>이번 판에 할 게임</legend>
-            {games.map((game) => (
+            <legend>{rematch ? `${room.matchNumber + 1}번째 경기에서 할 게임` : "이번 경기에서 할 게임"}</legend>
+            {Object.values(gameOptions).map((game) => (
               <label className="game-option" key={game.id}>
                 <input type="radio" name="game" value={game.id} checked={selectedId === game.id}
                   onChange={() => setSelectedId(game.id)} required />
@@ -45,14 +62,19 @@ export const GamePicker = ({ room, onRoom }: { room: Room; onRoom: (room: Room) 
               </label>
             ))}
           </fieldset>
-          <p className="game-note" role="status">현재 {count}명 접속 중
-            {selected && !canStart && ` · ${selected.minimumPlayers - count}명이 더 필요해요.`}</p>
+          {rematch && <div className="match-target">
+            <label htmlFor="new-target-score">새 경기 목표 점수</label>
+            <input id="new-target-score" inputMode="numeric" autoComplete="off" value={target} disabled={pending}
+              aria-invalid={targetScore === null} aria-describedby="new-target-help" onChange={(event) => setTarget(event.target.value)} />
+            <p id="new-target-help" className={targetScore === null ? "error" : "game-note"} role="status">
+              {targetScore === null ? "1 이상의 안전한 정수를 입력해 주세요." : "새 경기 점수는 0점부터 시작하고, 방 종합 점수는 이어져요."}
+            </p>
+          </div>}
+          {availability}
           {error && <p className="error" role="alert">{error}</p>}
           <div className="game-buttons">
             <button type="button" onClick={() => dialog.current?.close()}>닫기</button>
-            <button type="submit" className="primary" disabled={!canStart || pending}>
-              {pending ? "시작 중…" : "선택한 게임 시작"}
-            </button>
+            <button type="submit" className="primary" disabled={!canStart}>{pending ? "시작 중…" : "선택한 게임 시작"}</button>
           </div>
         </form>
       </dialog>

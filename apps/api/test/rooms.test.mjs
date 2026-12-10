@@ -170,6 +170,59 @@ test("게임 시작 권한은 해당 방의 방장 세션으로 확인한다", a
   assert.equal((await request("/rooms/missing/start", host, {})).status, 404);
 });
 
+test("목표 점수는 대기 중인 방장만 저장하고 다른 탭에서 본 이전 값으로 시작할 수 없다", async () => {
+  const host = await startGuest();
+  const guest = await startGuest();
+  const outsider = await startGuest();
+  const room = await createRoom(host);
+  assert.equal(room.targetScore, 3);
+  assert.deepEqual(room.finalWinnerIds, []);
+  const path = `/rooms/${room.roomId}`;
+  const endpoint = path + "/target-score";
+  const save = (cookie, targetScore, expectedRevision = room.gameRevision) =>
+    request(endpoint, cookie, { targetScore, expectedRevision, isHost: true });
+  await request(path + "/join", guest, { nickname: "친구" });
+  for (const unauthorized of [guest, outsider, undefined]) {
+    const response = await save(unauthorized, 1);
+    assert.equal(response.status, 403);
+    assert.ok(!("leaderboard" in (await response.json())));
+  }
+  const form = await fetch(baseUrl + endpoint, {
+    method: "POST", headers: { cookie: host }, body: new URLSearchParams({ targetScore: "1" }),
+  });
+  assert.equal(form.status, 415);
+  for (const invalid of [0, -2, 1.5, "2", null, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal((await save(host, invalid)).status, 400);
+  }
+  assert.equal((await request(endpoint, host, { targetScore: 1 })).status, 400);
+  const attempts = await Promise.all([save(host, 2), save(host, 5)]);
+  assert.deepEqual(attempts.map(response => response.status).sort(), [200, 409]);
+  const saved = await attempts.find(response => response.ok).json();
+  assert.ok([2, 5].includes(saved.targetScore));
+  assert.equal(saved.gameRevision, room.gameRevision + 1);
+  assert.equal((await (await request(path, guest)).json()).targetScore, saved.targetScore);
+  assert.equal((await request(path + "/start", host, { expectedRevision: room.gameRevision })).status, 409);
+  const started = await request(path + "/start", host, { expectedRevision: saved.gameRevision });
+  assert.equal(started.status, 200);
+  assert.equal((await started.json()).targetScore, saved.targetScore);
+  assert.equal((await save(host, 1, saved.gameRevision)).status, 409);
+  const separateRoom = await createRoom(host);
+  assert.equal(separateRoom.targetScore, 3);
+  assert.deepEqual(separateRoom.finalWinnerIds, []);
+
+  // 두 탭에서 저장과 시작을 동시에 누르면 먼저 확정된 동작만 반영된다.
+  const separatePath = `/rooms/${separateRoom.roomId}`;
+  const revision = { expectedRevision: separateRoom.gameRevision };
+  const [write, start] = await Promise.all([
+    request(separatePath + "/target-score", host, { targetScore: 1, ...revision }),
+    request(separatePath + "/start", host, revision),
+  ]);
+  assert.deepEqual([write.status, start.status].sort(), [200, 409]);
+  const current = await (await request(separatePath, host)).json();
+  assert.equal(current.phase, start.ok ? "playing" : "waiting");
+  assert.equal(current.targetScore, write.ok ? 1 : 3);
+});
+
 test("방장의 동시 시작 요청은 같은 진행 상태를 반환하고 입장·재접속 후에도 유지된다", async () => {
   const host = await startGuest();
   const guest = await startGuest();

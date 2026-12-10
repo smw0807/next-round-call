@@ -29,7 +29,7 @@ export const RoundResult = ({ result, liarTurnName, leaderboard, previous = fals
         <div><dt>마지막 추측</dt><dd>{result.guess ?? "없음"}</dd></div>
         <div><dt>획득 점수</dt><dd>{result.winner === "liar" ? "라이어 +1점" : "시민 각 +1점"}</dd></div>
       </dl>
-      {!previous && <a href="#room-ranking-title">방 순위 보기</a>}
+      {!previous && <a href="#room-ranking-title">방 종합 순위 보기</a>}
     </section>
   );
 };

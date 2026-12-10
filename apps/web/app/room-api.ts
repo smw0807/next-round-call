@@ -1,7 +1,15 @@
 import { withGuestSessionLock } from "./guest-session-lock";
 
 export type Participant = { id: string; nickname: string; isHost: boolean };
+export type GameId = "liar";
 type LeaderboardEntry = { id: string; nickname: string; memberNumber: number; score: number; rank: number };
+type MatchResult = {
+  matchNumber: number;
+  gameId: GameId;
+  targetScore: number;
+  winnerIds: string[];
+  leaderboard: LeaderboardEntry[];
+};
 export type LiarOutcome = {
   winner: "citizens" | "liar";
   reason: "tie" | "wrongSuspect" | "correctGuess" | "wrongGuess";
@@ -27,7 +35,13 @@ export type LiarGame = {
 export type Room = {
   roomId: string;
   viewerId: string;
-  phase: "waiting" | "playing";
+  phase: "waiting" | "playing" | "finished";
+  matchNumber: number;
+  matchGameId: GameId | null;
+  matchLeaderboard: LeaderboardEntry[];
+  matchHistory: MatchResult[];
+  targetScore: number;
+  finalWinnerIds: string[];
   participants: Participant[];
   leaderboard: LeaderboardEntry[];
   gameRevision: number;
@@ -49,6 +63,22 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
 
 /**
+ * 경기 번호와 목표 점수에 사용할 수 있는 정수인지 확인한다.
+ * @example isPositiveInteger(body.targetScore)
+ */
+const isPositiveInteger = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+
+/**
+ * 목표 입력란에 적은 십진 정수를 서버가 받을 점수로 변환한다.
+ * @example parseTargetScore("5") // 5
+ */
+export const parseTargetScore = (input: string): number | null => {
+  const score = Number(input);
+  return /^\d+$/u.test(input) && isPositiveInteger(score) ? score : null;
+};
+
+/**
  * 응답에 표시 가능한 참가자 정보가 있는지 확인한다.
  * @example participants.every(isParticipant)
  */
@@ -62,9 +92,43 @@ const isParticipant = (value: unknown): value is Participant =>
  */
 const isLeaderboardEntry = (value: unknown): value is LeaderboardEntry =>
   isRecord(value) && typeof value.id === "string" && typeof value.nickname === "string" &&
-  typeof value.memberNumber === "number" && Number.isSafeInteger(value.memberNumber) && value.memberNumber > 0 &&
+  isPositiveInteger(value.memberNumber) &&
   typeof value.score === "number" && Number.isSafeInteger(value.score) && value.score >= 0 &&
-  typeof value.rank === "number" && Number.isSafeInteger(value.rank) && value.rank > 0;
+  isPositiveInteger(value.rank);
+
+/**
+ * 경기별·종합 순위표에 같은 형식의 점수 항목을 받는다.
+ * @example isLeaderboard(body.matchLeaderboard)
+ */
+const isLeaderboard = (value: unknown): value is LeaderboardEntry[] =>
+  Array.isArray(value) && value.every(isLeaderboardEntry);
+
+/**
+ * 현재 클라이언트에서 선택하고 경기 기록으로 표시할 수 있는 게임인지 확인한다.
+ * @example isGameId(result.gameId)
+ */
+const isGameId = (value: unknown): value is GameId => value === "liar";
+
+/**
+ * 종료된 방의 승자 ID가 순위표의 참가자와 모두 연결되는지 확인한다.
+ * @example isFinalWinnerList(body.finalWinnerIds, body.phase, body.leaderboard)
+ */
+const isFinalWinnerList = (ids: unknown, phase: Room["phase"], leaderboard: LeaderboardEntry[]): ids is string[] => {
+  if (!Array.isArray(ids) || !ids.every((id: unknown) => typeof id === "string")) return false;
+  if (phase !== "finished") return ids.length === 0;
+  const winners = new Set(ids);
+  return winners.size > 0 && winners.size === ids.length &&
+    leaderboard.filter((entry) => winners.has(entry.id)).length === winners.size;
+};
+
+/**
+ * 기록에 담긴 승자가 해당 경기를 마칠 때 확정된 순위표에 있는지 확인한다.
+ * @example body.matchHistory.every(isMatchResult)
+ */
+const isMatchResult = (value: unknown): value is MatchResult =>
+  isRecord(value) && isPositiveInteger(value.matchNumber) && isGameId(value.gameId) &&
+  isPositiveInteger(value.targetScore) && isLeaderboard(value.leaderboard) &&
+  isFinalWinnerList(value.winnerIds, "finished", value.leaderboard);
 
 /**
  * 종료된 라운드의 공개 결과에 필요한 항목을 확인한다.
@@ -149,9 +213,13 @@ const request = async (path: string, options: RequestInit) => {
 export const requestRoom = async (path: string, options: RequestInit): Promise<Room> => {
   const body = await request(path, options);
   if (!isRecord(body) || typeof body.roomId !== "string" || typeof body.viewerId !== "string" ||
-      (body.phase !== "waiting" && body.phase !== "playing") ||
+      (body.phase !== "waiting" && body.phase !== "playing" && body.phase !== "finished") ||
+      !isPositiveInteger(body.targetScore) || !isPositiveInteger(body.matchNumber) ||
+      (body.matchGameId !== null && !isGameId(body.matchGameId)) ||
       !Array.isArray(body.participants) || !body.participants.every(isParticipant) ||
-      !Array.isArray(body.leaderboard) || !body.leaderboard.every(isLeaderboardEntry) ||
+      !isLeaderboard(body.leaderboard) || !isLeaderboard(body.matchLeaderboard) ||
+      !isFinalWinnerList(body.finalWinnerIds, body.phase, body.matchLeaderboard) ||
+      !Array.isArray(body.matchHistory) || !body.matchHistory.every(isMatchResult) ||
       typeof body.gameRevision !== "number" || !Number.isSafeInteger(body.gameRevision) || body.gameRevision < 0 ||
       (body.game !== null && !isLiarGame(body.game)) ||
       (body.previousResult !== null && !isPreviousResult(body.previousResult))) {
@@ -159,6 +227,9 @@ export const requestRoom = async (path: string, options: RequestInit): Promise<R
   }
   return {
     roomId: body.roomId, viewerId: body.viewerId, phase: body.phase,
+    targetScore: body.targetScore, finalWinnerIds: body.finalWinnerIds,
+    matchNumber: body.matchNumber, matchGameId: body.matchGameId,
+    matchLeaderboard: body.matchLeaderboard, matchHistory: body.matchHistory,
     participants: body.participants, leaderboard: body.leaderboard, gameRevision: body.gameRevision, game: body.game,
     previousResult: body.previousResult,
   };

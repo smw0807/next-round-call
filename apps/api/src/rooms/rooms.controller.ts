@@ -42,6 +42,20 @@ export class RoomsController {
     return this.rooms.read(roomId, this.sessions.find(cookies));
   }
 
+  // 방장이 대기실에서 정한 목표 점수를 저장한다.
+  @Post(":roomId/target-score")
+  @HttpCode(200)
+  @Header("Cache-Control", "private, no-store")
+  setTargetScore(
+    @Param("roomId") roomId: string,
+    @Headers("cookie") cookies: string | undefined,
+    @Headers("content-type") contentType: string | undefined,
+    @Body() input: unknown,
+  ) {
+    requireJson(contentType);
+    return this.rooms.setTargetScore(roomId, this.sessions.find(cookies), input);
+  }
+
   // 요청자의 서버 세션으로 방장 권한을 확인하고 현재 방의 게임을 시작한다.
   @Post(":roomId/start")
   @HttpCode(200)
@@ -50,9 +64,10 @@ export class RoomsController {
     @Param("roomId") roomId: string,
     @Headers("cookie") cookies: string | undefined,
     @Headers("content-type") contentType: string | undefined,
+    @Body("expectedRevision") expectedRevision: unknown,
   ) {
     requireJson(contentType);
-    return this.rooms.start(roomId, this.sessions.find(cookies));
+    return this.rooms.start(roomId, this.sessions.find(cookies), expectedRevision);
   }
 
   // 방장이 고른 미니게임을 새 판으로 시작한다.
@@ -67,6 +82,20 @@ export class RoomsController {
   ) {
     requireJson(contentType);
     return this.rooms.selectGame(roomId, this.sessions.find(cookies), input);
+  }
+
+  // 방장이 종료된 경기의 결과를 보존한 채 같은 방에서 새 경기를 시작한다.
+  @Post(":roomId/matches")
+  @HttpCode(200)
+  @Header("Cache-Control", "private, no-store")
+  startMatch(
+    @Param("roomId") roomId: string,
+    @Headers("cookie") cookies: string | undefined,
+    @Headers("content-type") contentType: string | undefined,
+    @Body() input: unknown,
+  ) {
+    requireJson(contentType);
+    return this.rooms.startMatch(roomId, this.sessions.find(cookies), input);
   }
 
   // 이 세션의 참가자가 현재 판에서 할 수 있는 행동만 처리한다.
