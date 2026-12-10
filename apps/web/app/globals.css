@@ -90,3 +90,55 @@ button:disabled { opacity: 0.65; cursor: wait; }
 .members small { color: var(--muted); }
 .host { margin-left: auto; padding: 2px 9px; border-radius: 8px; color: var(--accent); background: #efebfc; font-size: 0.85rem; }
 a { color: var(--accent); }
+
+.game-modal {
+  width: min(28rem, calc(100% - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: clamp(22px, 5vw, 32px);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  color: var(--ink);
+  background: white;
+  box-shadow: 0 18px 65px #24223a33;
+}
+.game-modal::backdrop { background: #211b35a8; }
+.game-modal h2 { font-size: 1.5rem; }
+.game-options { margin: 18px 0 10px; padding: 0; border: 0; }
+.game-options legend { margin-bottom: 8px; font-weight: 650; }
+.game-option {
+  display: flex; align-items: flex-start; gap: 12px; margin: 0; padding: 16px;
+  border: 1px solid var(--line); border-radius: 12px; cursor: pointer;
+}
+.game-option:has(:checked) { border-color: var(--accent); background: #f6f3ff; }
+.game-option input { width: 1.1rem; height: 1.1rem; flex: none; margin: 4px 0 0; accent-color: var(--accent); }
+.game-option small { margin-left: 8px; color: var(--accent); }
+.game-option span span { display: block; margin-top: 4px; color: var(--muted); font-size: .92rem; font-weight: 400; }
+.game-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.game-buttons .primary { width: auto; flex: 1; margin: 0; }
+.game-note { color: var(--muted); font-size: .92rem; }
+.panel > .primary + .invite { margin-top: 24px; }
+
+.round-category { margin: 4px 0 18px; color: var(--muted); }
+.role-card, .round-result { border-radius: 12px; padding: 16px 18px; background: #f2effc; }
+.role-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.role-heading button { padding: 7px 12px; font-size: .9rem; }
+.role-card p, .round-result p, .round-section > p, .cancel-round p { margin-top: 8px; }
+.role-card p strong, .round-result h2 { color: var(--accent); }
+.round-section, .round-result, .cancel-round { margin-top: 22px; }
+.round-form { margin-top: 12px; }
+.round-form .game-note { margin-top: 6px; }
+.round-form .primary { margin-top: 10px; }
+.round-form select { width: 100%; padding: 12px; border-radius: 10px; font: inherit; background: white; color: var(--ink); }
+.clue-list { margin: 10px 0 0; padding-left: 24px; }
+.clue-list li { border-top: 1px solid var(--line); padding: 9px 0 9px 4px; }
+.clue-list li::marker { color: var(--muted); }
+.clue-list p, .round-result dd { overflow-wrap: anywhere; }
+.clue-list p { color: var(--muted); }
+.round-result dl { margin: 14px 0 0; }
+.round-result dl div { display: grid; grid-template-columns: 6rem 1fr; gap: 4px; margin-top: 4px; }
+.round-result dt { color: var(--muted); }
+.round-result dd { margin: 0; font-weight: 700; }
+.quiet-button { margin-top: 14px; padding: 6px 10px; border-color: var(--line); color: var(--muted); font-size: .9rem; }
+.room-details { margin-top: 24px; padding-top: 14px; border-top: 1px solid var(--line); }
+.room-details summary { cursor: pointer; font-weight: 700; color: var(--muted); }
+.room-details[open] summary { margin-bottom: 14px; }

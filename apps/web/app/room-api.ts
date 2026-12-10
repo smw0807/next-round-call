@@ -1,11 +1,36 @@
 import { withGuestSessionLock } from "./guest-session-lock";
 
 export type Participant = { id: string; nickname: string; isHost: boolean };
+export type LiarOutcome = {
+  winner: "citizens" | "liar";
+  reason: "tie" | "wrongSuspect" | "correctGuess" | "wrongGuess";
+  word: string;
+  guess: string | null;
+};
+type LiarResult = LiarOutcome & { liarId: string };
+type PreviousResult = LiarOutcome & { roundId: string; liarNickname: string; liarNumber: number };
+export type LiarGame = {
+  kind: "liar";
+  roundId: string;
+  stage: "clues" | "vote" | "guess" | "result";
+  players: { id: string; nickname: string }[];
+  category: string;
+  role: "civilian" | "liar" | "spectator";
+  word: string | null;
+  clues: { playerId: string; text: string }[];
+  turnId: string | null;
+  votesCast: number;
+  myVote: string | null;
+  result: LiarResult | null;
+};
 export type Room = {
   roomId: string;
   viewerId: string;
   phase: "waiting" | "playing";
   participants: Participant[];
+  gameRevision: number;
+  game: LiarGame | null;
+  previousResult: PreviousResult | null;
 };
 
 export class RoomApiError extends Error {
@@ -28,6 +53,52 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const isParticipant = (value: unknown): value is Participant =>
   isRecord(value) && typeof value.id === "string" &&
   typeof value.nickname === "string" && typeof value.isHost === "boolean";
+
+/**
+ * 종료된 라운드의 공개 결과에 필요한 항목을 확인한다.
+ * @example isLiarOutcome(snapshot.result)
+ */
+const isLiarOutcome = (value: unknown): value is LiarOutcome =>
+  isRecord(value) && (value.winner === "citizens" || value.winner === "liar") &&
+  (value.reason === "tie" || value.reason === "wrongSuspect" ||
+    value.reason === "correctGuess" || value.reason === "wrongGuess") &&
+  typeof value.word === "string" &&
+  (value.guess === null || typeof value.guess === "string");
+
+/**
+ * 현재 판의 라이어를 참가자 목록에서 식별할 수 있는지 확인한다.
+ * @example isLiarResult(snapshot.game.result)
+ */
+const isLiarResult = (value: unknown): value is LiarResult =>
+  isRecord(value) && typeof value.liarId === "string" && isLiarOutcome(value);
+
+/**
+ * 참가자 목록이 달라진 뒤에도 지난 판의 결과를 표시할 수 있는지 확인한다.
+ * @example isPreviousResult(snapshot.previousResult)
+ */
+const isPreviousResult = (value: unknown): value is PreviousResult =>
+  isRecord(value) && typeof value.roundId === "string" &&
+  typeof value.liarNickname === "string" && typeof value.liarNumber === "number" &&
+  Number.isSafeInteger(value.liarNumber) && value.liarNumber > 0 && isLiarOutcome(value);
+
+/**
+ * 세션별 라이어 게임 응답을 확인한 뒤 화면에 전달한다.
+ * @example isLiarGame(snapshot.game)
+ */
+const isLiarGame = (value: unknown): value is LiarGame =>
+  isRecord(value) && value.kind === "liar" && typeof value.roundId === "string" &&
+  (value.stage === "clues" || value.stage === "vote" || value.stage === "guess" || value.stage === "result") &&
+  Array.isArray(value.players) && value.players.every((player: unknown) =>
+    isRecord(player) && typeof player.id === "string" && typeof player.nickname === "string") &&
+  typeof value.category === "string" &&
+  (value.role === "civilian" || value.role === "liar" || value.role === "spectator") &&
+  (value.role === "civilian" ? typeof value.word === "string" : value.word === null) &&
+  Array.isArray(value.clues) && value.clues.every((clue: unknown) =>
+    isRecord(clue) && typeof clue.playerId === "string" && typeof clue.text === "string") &&
+  (value.turnId === null || typeof value.turnId === "string") &&
+  typeof value.votesCast === "number" && Number.isSafeInteger(value.votesCast) && value.votesCast >= 0 &&
+  (value.myVote === null || typeof value.myVote === "string") &&
+  (value.stage === "result" ? isLiarResult(value.result) : value.result === null);
 
 /**
  * 같은 출처의 API를 호출하고 서버가 알려 준 실패 이유를 보존한다.
@@ -67,10 +138,17 @@ export const requestRoom = async (path: string, options: RequestInit): Promise<R
   const body = await request(path, options);
   if (!isRecord(body) || typeof body.roomId !== "string" || typeof body.viewerId !== "string" ||
       (body.phase !== "waiting" && body.phase !== "playing") ||
-      !Array.isArray(body.participants) || !body.participants.every(isParticipant)) {
+      !Array.isArray(body.participants) || !body.participants.every(isParticipant) ||
+      typeof body.gameRevision !== "number" || !Number.isSafeInteger(body.gameRevision) || body.gameRevision < 0 ||
+      (body.game !== null && !isLiarGame(body.game)) ||
+      (body.previousResult !== null && !isPreviousResult(body.previousResult))) {
     throw new Error("방 정보를 읽을 수 없어요. 잠시 후 다시 시도해 주세요.");
   }
-  return { roomId: body.roomId, viewerId: body.viewerId, phase: body.phase, participants: body.participants };
+  return {
+    roomId: body.roomId, viewerId: body.viewerId, phase: body.phase,
+    participants: body.participants, gameRevision: body.gameRevision, game: body.game,
+    previousResult: body.previousResult,
+  };
 };
 
 /**

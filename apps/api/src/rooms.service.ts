@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+import { LiarGame, type CompletedLiarRound } from "./liar-game.js";
 
 type Participant = { id: string; nickname: string; isHost: boolean };
 type Connection = { closed: boolean; expiresAt: number };
@@ -8,7 +9,14 @@ type Membership = {
   joiningUntil: number;
   connections: Map<string, Connection>;
 };
-type Room = { id: string; phase: "waiting" | "playing"; participantsBySession: Map<string, Membership> };
+type Room = {
+  id: string;
+  phase: "waiting" | "playing";
+  participantsBySession: Map<string, Membership>;
+  game: LiarGame | null;
+  gameRevision: number;
+  previousResult: CompletedLiarRound | null;
+};
 
 const presenceTimeoutMs = 15_000;
 const closedConnectionRetentionMs = 60_000;
@@ -65,6 +73,13 @@ const parseNickname = (input: unknown): string => {
   return nickname;
 };
 
+/**
+ * 게임 요청에서 JSON 객체의 속성을 안전하게 읽는다.
+ * @example if (isGameInput(body)) { const gameId = body.gameId; }
+ */
+const isGameInput = (input: unknown): input is Record<string, unknown> =>
+  input !== null && typeof input === "object" && !Array.isArray(input);
+
 @Injectable()
 export class RoomsService {
   private readonly rooms = new Map<string, Room>();
@@ -73,7 +88,10 @@ export class RoomsService {
   create(session: string, input: unknown) {
     const nickname = parseNickname(input);
     const host = createMembership(nickname, true);
-    const room: Room = { id: randomUUID(), phase: "waiting", participantsBySession: new Map([[session, host]]) };
+    const room: Room = {
+      id: randomUUID(), phase: "waiting", participantsBySession: new Map([[session, host]]),
+      game: null, gameRevision: 0, previousResult: null,
+    };
     this.rooms.set(room.id, room);
     return this.snapshot(room, host);
   }
@@ -104,6 +122,49 @@ export class RoomsService {
     const viewer = this.requireMember(room, session);
     if (!viewer.participant.isHost) throw new ForbiddenException("방장만 게임을 시작할 수 있습니다.");
     room.phase = "playing";
+    return this.snapshot(room, viewer);
+  }
+
+  // 방장이 확인한 상태가 아직 유효할 때 현재 접속 중인 참가자들로 새 판을 연다.
+  selectGame(id: string, session: string | undefined, input: unknown) {
+    const room = this.findRoom(id);
+    const viewer = this.requireMember(room, session);
+    if (!viewer.participant.isHost) throw new ForbiddenException("방장만 게임을 선택할 수 있어요.");
+    if (!isGameInput(input) || input.gameId !== "liar") {
+      throw new BadRequestException("지원하는 게임을 선택해 주세요.");
+    }
+    if (typeof input.expectedRevision !== "number" || !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0) {
+      throw new BadRequestException("게임 상태 번호를 확인해 주세요.");
+    }
+    if (room.phase !== "playing" || room.gameRevision !== input.expectedRevision ||
+        (room.game && room.game.stage !== "result")) {
+      throw new ConflictException("현재 방 상태에서는 새 판을 시작할 수 없어요.");
+    }
+    const players = this.presentParticipants(room).map(({ id, nickname }) => ({ id, nickname }));
+    if (players.length < 3 || !players.some((player) => player.id === viewer.participant.id)) {
+      throw new ConflictException("방장을 포함해 3명 이상 접속해야 라이어 게임을 시작할 수 있어요.");
+    }
+    room.game = new LiarGame(players);
+    room.gameRevision++;
+    return this.snapshot(room, viewer);
+  }
+
+  // 방의 세션으로 제출자를 식별하고 이전 판에서 재시도한 요청을 거절한다.
+  actInGame(id: string, roundId: string, session: string | undefined, input: unknown) {
+    const room = this.findRoom(id);
+    const viewer = this.requireMember(room, session);
+    const game = room.game;
+    if (!game || game.roundId !== roundId) throw new ConflictException("현재 진행 중인 판을 확인해 주세요.");
+    if (!isGameInput(input)) throw new BadRequestException("게임 행동을 확인해 주세요.");
+    if (input.type === "cancel") {
+      if (!viewer.participant.isHost) throw new ForbiddenException("방장만 진행 중인 판을 중단할 수 있어요.");
+      if (game.stage === "result") throw new ConflictException("이미 끝난 판이에요.");
+      room.game = null;
+    } else {
+      game.act(viewer.participant.id, input);
+      room.previousResult = game.completedResult ?? room.previousResult;
+    }
+    room.gameRevision++;
     return this.snapshot(room, viewer);
   }
 
@@ -143,12 +204,20 @@ export class RoomsService {
     return room;
   }
 
-  // 응답에는 각 참가자의 공개 정보와 요청자의 참가자 ID만 담는다.
-  private snapshot(room: Room, viewer: Membership) {
+  // 같은 시점의 탭 접속 기한을 기준으로 참가자를 한 번씩 집계한다.
+  private presentParticipants(room: Room) {
     const now = Date.now();
-    const participants = [...room.participantsBySession.values()]
+    return [...room.participantsBySession.values()]
       .filter((member) => isPresent(member, now))
       .map((member) => member.participant);
-    return { roomId: room.id, phase: room.phase, viewerId: viewer.participant.id, participants };
+  }
+
+  // 응답은 요청자의 세션에 맞춰 구성하고 라운드 내부의 전체 역할·투표 정보는 보관한다.
+  private snapshot(room: Room, viewer: Membership) {
+    const viewerId = viewer.participant.id;
+    return {
+      roomId: room.id, phase: room.phase, viewerId, participants: this.presentParticipants(room),
+      gameRevision: room.gameRevision, game: room.game?.snapshot(viewerId) ?? null, previousResult: room.previousResult,
+    };
   }
 }

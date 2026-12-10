@@ -2,6 +2,16 @@ import { Body, Controller, Get, Header, Headers, HttpCode, Param, Post, Unsuppor
 import { GuestSessions } from "./guest-sessions.js";
 import { RoomsService } from "./rooms.service.js";
 
+/**
+ * 방의 게임 상태 변경은 다른 출처의 HTML 폼으로 보낼 수 없는 JSON 형식만 받는다.
+ * @example requireJson(contentType);
+ */
+const requireJson = (contentType: string | undefined) => {
+  if (contentType?.split(";")[0].trim().toLowerCase() !== "application/json") {
+    throw new UnsupportedMediaTypeException("게임 요청은 JSON으로 보내 주세요.");
+  }
+};
+
 @Controller("rooms")
 export class RoomsController {
   constructor(private readonly rooms: RoomsService, private readonly sessions: GuestSessions) {}
@@ -41,11 +51,37 @@ export class RoomsController {
     @Headers("cookie") cookies: string | undefined,
     @Headers("content-type") contentType: string | undefined,
   ) {
-    // 다른 출처의 HTML 폼이 방장 쿠키만으로 게임을 시작하지 못하도록 JSON 요청만 받는다.
-    if (contentType?.split(";")[0].trim().toLowerCase() !== "application/json") {
-      throw new UnsupportedMediaTypeException("게임 시작은 JSON 요청으로 보내 주세요.");
-    }
+    requireJson(contentType);
     return this.rooms.start(roomId, this.sessions.find(cookies));
+  }
+
+  // 방장이 고른 미니게임을 새 판으로 시작한다.
+  @Post(":roomId/games")
+  @HttpCode(200)
+  @Header("Cache-Control", "private, no-store")
+  selectGame(
+    @Param("roomId") roomId: string,
+    @Headers("cookie") cookies: string | undefined,
+    @Headers("content-type") contentType: string | undefined,
+    @Body() input: unknown,
+  ) {
+    requireJson(contentType);
+    return this.rooms.selectGame(roomId, this.sessions.find(cookies), input);
+  }
+
+  // 이 세션의 참가자가 현재 판에서 할 수 있는 행동만 처리한다.
+  @Post(":roomId/games/:roundId/actions")
+  @HttpCode(200)
+  @Header("Cache-Control", "private, no-store")
+  actInGame(
+    @Param("roomId") roomId: string,
+    @Param("roundId") roundId: string,
+    @Headers("cookie") cookies: string | undefined,
+    @Headers("content-type") contentType: string | undefined,
+    @Body() input: unknown,
+  ) {
+    requireJson(contentType);
+    return this.rooms.actInGame(roomId, roundId, this.sessions.find(cookies), input);
   }
 
   // 대기실 하나의 접속을 갱신하고 현재 접속 중인 참가자 목록을 돌려준다.
