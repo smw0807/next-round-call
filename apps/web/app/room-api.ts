@@ -1,14 +1,15 @@
 import { withGuestSessionLock } from "./guest-session-lock";
 
 export type Participant = { id: string; nickname: string; isHost: boolean };
+type LeaderboardEntry = { id: string; nickname: string; memberNumber: number; score: number; rank: number };
 export type LiarOutcome = {
   winner: "citizens" | "liar";
   reason: "tie" | "wrongSuspect" | "correctGuess" | "wrongGuess";
   word: string;
   guess: string | null;
 };
-type LiarResult = LiarOutcome & { liarId: string };
-type PreviousResult = LiarOutcome & { roundId: string; liarNickname: string; liarNumber: number };
+export type LiarResult = LiarOutcome & { liarId: string };
+type PreviousResult = LiarResult & { roundId: string; liarNickname: string; liarNumber: number };
 export type LiarGame = {
   kind: "liar";
   roundId: string;
@@ -28,6 +29,7 @@ export type Room = {
   viewerId: string;
   phase: "waiting" | "playing";
   participants: Participant[];
+  leaderboard: LeaderboardEntry[];
   gameRevision: number;
   game: LiarGame | null;
   previousResult: PreviousResult | null;
@@ -55,6 +57,16 @@ const isParticipant = (value: unknown): value is Participant =>
   typeof value.nickname === "string" && typeof value.isHost === "boolean";
 
 /**
+ * 방 순위에 표시할 참가자 번호, 누적 점수와 순위가 유효한 정수인지 확인한다.
+ * @example entries.every(isLeaderboardEntry)
+ */
+const isLeaderboardEntry = (value: unknown): value is LeaderboardEntry =>
+  isRecord(value) && typeof value.id === "string" && typeof value.nickname === "string" &&
+  typeof value.memberNumber === "number" && Number.isSafeInteger(value.memberNumber) && value.memberNumber > 0 &&
+  typeof value.score === "number" && Number.isSafeInteger(value.score) && value.score >= 0 &&
+  typeof value.rank === "number" && Number.isSafeInteger(value.rank) && value.rank > 0;
+
+/**
  * 종료된 라운드의 공개 결과에 필요한 항목을 확인한다.
  * @example isLiarOutcome(snapshot.result)
  */
@@ -79,7 +91,7 @@ const isLiarResult = (value: unknown): value is LiarResult =>
 const isPreviousResult = (value: unknown): value is PreviousResult =>
   isRecord(value) && typeof value.roundId === "string" &&
   typeof value.liarNickname === "string" && typeof value.liarNumber === "number" &&
-  Number.isSafeInteger(value.liarNumber) && value.liarNumber > 0 && isLiarOutcome(value);
+  Number.isSafeInteger(value.liarNumber) && value.liarNumber > 0 && isLiarResult(value);
 
 /**
  * 세션별 라이어 게임 응답을 확인한 뒤 화면에 전달한다.
@@ -139,6 +151,7 @@ export const requestRoom = async (path: string, options: RequestInit): Promise<R
   if (!isRecord(body) || typeof body.roomId !== "string" || typeof body.viewerId !== "string" ||
       (body.phase !== "waiting" && body.phase !== "playing") ||
       !Array.isArray(body.participants) || !body.participants.every(isParticipant) ||
+      !Array.isArray(body.leaderboard) || !body.leaderboard.every(isLeaderboardEntry) ||
       typeof body.gameRevision !== "number" || !Number.isSafeInteger(body.gameRevision) || body.gameRevision < 0 ||
       (body.game !== null && !isLiarGame(body.game)) ||
       (body.previousResult !== null && !isPreviousResult(body.previousResult))) {
@@ -146,7 +159,7 @@ export const requestRoom = async (path: string, options: RequestInit): Promise<R
   }
   return {
     roomId: body.roomId, viewerId: body.viewerId, phase: body.phase,
-    participants: body.participants, gameRevision: body.gameRevision, game: body.game,
+    participants: body.participants, leaderboard: body.leaderboard, gameRevision: body.gameRevision, game: body.game,
     previousResult: body.previousResult,
   };
 };

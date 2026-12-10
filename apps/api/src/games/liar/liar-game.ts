@@ -11,7 +11,7 @@ type Result = {
   word: string;
   guess: string | null;
 };
-export type CompletedLiarRound = Pick<Result, "winner" | "reason" | "word" | "guess"> & {
+export type CompletedLiarRound = Result & {
   roundId: string;
   liarNickname: string;
   liarNumber: number;
@@ -57,12 +57,15 @@ export class LiarGame {
     return "guess";
   }
 
-  // 승패가 확정된 판만 방에서 계속 보여 줄 공개 결과로 복사한다.
-  get completedResult(): CompletedLiarRound | null {
+  // 승패가 확정되면 시작 시 고정한 명단에서 득점자를 정하고 지난 판의 공개 결과를 만든다.
+  get completedRound(): { result: CompletedLiarRound; winnerIds: Set<string> } | null {
     if (!this.result) return null;
-    const { winner, reason, word, guess } = this.result;
     const liarNumber = this.players.indexOf(this.liar) + 1;
-    return { roundId: this.roundId, liarNickname: this.liar.nickname, liarNumber, winner, reason, word, guess };
+    const winners = this.result.winner === "liar" ? [this.liar] : this.players.filter((player) => player.id !== this.liar.id);
+    return {
+      result: { ...this.result, roundId: this.roundId, liarNickname: this.liar.nickname, liarNumber },
+      winnerIds: new Set(winners.map((player) => player.id)),
+    };
   }
 
   // 진행 중에는 세션 본인의 역할과 투표만 공개하고 제시어는 시민에게 전달한다.

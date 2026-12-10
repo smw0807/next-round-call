@@ -6,6 +6,7 @@ type Participant = { id: string; nickname: string; isHost: boolean };
 type Connection = { closed: boolean; expiresAt: number };
 type Membership = {
   participant: Participant;
+  score: number;
   joiningUntil: number;
   connections: Map<string, Connection>;
 };
@@ -27,6 +28,7 @@ const closedConnectionRetentionMs = 60_000;
  */
 const createMembership = (nickname: string, isHost: boolean): Membership => ({
   participant: { id: randomUUID(), nickname, isHost },
+  score: 0,
   joiningUntil: Date.now() + presenceTimeoutMs,
   connections: new Map(),
 });
@@ -162,7 +164,7 @@ export class RoomsService {
       room.game = null;
     } else {
       game.act(viewer.participant.id, input);
-      room.previousResult = game.completedResult ?? room.previousResult;
+      this.settleRound(room, game);
     }
     room.gameRevision++;
     return this.snapshot(room, viewer);
@@ -212,11 +214,36 @@ export class RoomsService {
       .map((member) => member.participant);
   }
 
+  // 마지막으로 정산한 판의 ID와 점수를 함께 갱신해 재시도에도 같은 결과를 유지한다.
+  private settleRound(room: Room, game: LiarGame) {
+    const completed = game.completedRound;
+    if (!completed || room.previousResult?.roundId === completed.result.roundId) return;
+    for (const member of room.participantsBySession.values()) {
+      if (completed.winnerIds.has(member.participant.id)) member.score += 1;
+    }
+    room.previousResult = completed.result;
+  }
+
+  // 접속이 끊겨도 방 멤버십과 최초 입장 순번은 유지되며, 같은 점수에는 같은 순위를 매긴다.
+  private leaderboard(room: Room) {
+    const entries = [...room.participantsBySession.values()]
+      .map(({ participant, score }, index) => ({
+        id: participant.id, nickname: participant.nickname, memberNumber: index + 1, score,
+      }))
+      .sort((a, b) => b.score - a.score || a.memberNumber - b.memberNumber);
+    let rank = 0;
+    return entries.map((entry, index) => {
+      if (entry.score !== entries[index - 1]?.score) rank = index + 1;
+      return { ...entry, rank };
+    });
+  }
+
   // 응답은 요청자의 세션에 맞춰 구성하고 라운드 내부의 전체 역할·투표 정보는 보관한다.
   private snapshot(room: Room, viewer: Membership) {
     const viewerId = viewer.participant.id;
     return {
       roomId: room.id, phase: room.phase, viewerId, participants: this.presentParticipants(room),
+      leaderboard: this.leaderboard(room),
       gameRevision: room.gameRevision, game: room.game?.snapshot(viewerId) ?? null, previousResult: room.previousResult,
     };
   }
