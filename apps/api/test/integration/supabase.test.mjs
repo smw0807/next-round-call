@@ -10,6 +10,7 @@ import { test } from "node:test";
 import { NestFactory } from "@nestjs/core";
 import { AppModule } from "../../dist/app.module.js";
 import { AccountHistoryService } from "../../dist/account-history/account-history.service.js";
+import { RoomsService } from "../../dist/rooms/rooms.service.js";
 
 /** 테스트에 사용할 수 있는 루프백 주소인지 확인한다. @example isLocalEndpoint(url, ["postgresql:"]) */
 const isLocalEndpoint = (value, protocols) => {
@@ -146,6 +147,38 @@ test("두 계정의 개인 전적을 격리하고 서버 재시작 후 경기당
     { gameId: "liar", played: 1, wins: 0, losses: 1 },
     { gameId: "ranking-test", played: 34, wins: 16, losses: 18 },
   ]);
+  await t.test("OddBid 공동 우승 경기의 방 점수를 실제 계정별 승패로 저장한다", async auctionTest => {
+    const rooms = app.get(RoomsService);
+    const [a, b] = accounts.map(account => "Bearer " + account.token);
+    const created = await rooms.create("a", "가", a);
+    const id = created.roomId;
+    await rooms.join(id, "b", "나", b);
+    await rooms.join(id, "guest", "손님");
+    const goal = rooms.setTargetScore(id, "a", { expectedRevision: 0, targetScore: 1 });
+    await rooms.start(id, "a", goal.gameRevision, a);
+    const { game } = await rooms.selectGame(id, "a", { gameId: "oddbid", expectedRevision: goal.gameRevision }, a);
+    // 해당 물건의 수집 임무가 없는 로그인 참가자가 100코인을 쓰면 다른 계정과 게스트가 공동 우승한다.
+    const buyer = game.myMission.targetItem === game.item.id ? "b" : "a";
+    rooms.actInGame(id, game.roundId, buyer, { type: "bid", auctionId: game.auctionId, amount: 100 });
+    const finishTime = game.endsAt + 120_000;
+    auctionTest.mock.method(Date, "now", () => finishTime);
+    const finished = await rooms.read(id, "a", a);
+    assert.equal(finished.finalWinnerIds.length, 2);
+    await waitStored(1, id);
+    for (const [index, session] of ["a", "b"].entries()) {
+      const response = await fetch(endpoint, { headers: { Authorization: "Bearer " + accounts[index].token } });
+      assert.equal(response.status, 200);
+      const history = await response.json();
+      const won = session !== buyer;
+      assert.deepEqual(history.byGame.find(game => game.gameId === "oddbid"), {
+        gameId: "oddbid", played: 1, wins: Number(won), losses: Number(!won),
+      });
+      const matches = history.recent.filter(match => match.roomId === id);
+      assert.equal(matches.length, 1);
+      assert.equal(matches[0].score, Number(won));
+      assert.equal(matches[0].won, won);
+    }
+  });
   // 같은 경기의 한 계정이 저장 전에 탈퇴해도 나머지 사용자의 전적은 남는다.
   const removed = await fetch(url + "/auth/v1/admin/users/" + accounts[1].id, { method: "DELETE", headers: adminHeaders });
   assert.ok(removed.ok);

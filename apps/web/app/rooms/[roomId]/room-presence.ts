@@ -18,14 +18,19 @@ export const watchRoom = (roomId: string, onRoom: (room: Room) => void, onError:
     const controller = new AbortController();
     const { signal } = controller;
     let pending = false;
+    let pollDelay = 2000;
+    let timer: number | undefined;
     let shouldNotifyLeave = true;
 
     // 한 연결에서 폴링을 겹치지 않게 하고, 종료된 연결의 응답은 화면에 반영하지 않는다.
     const refresh = async () => {
       if (pending || signal.aborted) return;
+      window.clearTimeout(timer);
       pending = true;
       try {
         const room = await requestRoom(`${path}/presence`, { method: "POST", headers, body, signal });
+        // 경매 중에는 마감과 최고 입찰가를 더 자주 확인한다.
+        pollDelay = room.phase === "playing" && room.game?.kind === "oddbid" && room.game.stage !== "result" ? 750 : 2000;
         if (!signal.aborted) onRoom(room);
       } catch (error) {
         if (signal.aborted) return;
@@ -35,6 +40,7 @@ export const watchRoom = (roomId: string, onRoom: (room: Room) => void, onError:
         onError(error);
       } finally {
         pending = false;
+        if (!signal.aborted) timer = window.setTimeout(refresh, pollDelay);
       }
     };
 
@@ -42,13 +48,12 @@ export const watchRoom = (roomId: string, onRoom: (room: Room) => void, onError:
     const refreshWhenVisible = () => {
       if (document.visibilityState === "visible") void refresh();
     };
-    const timer = window.setInterval(refresh, 2000);
     window.addEventListener("online", refresh);
     document.addEventListener("visibilitychange", refreshWhenVisible);
     stopConnection = () => {
       stopConnection = undefined;
       controller.abort();
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
       window.removeEventListener("online", refresh);
       document.removeEventListener("visibilitychange", refreshWhenVisible);
       if (shouldNotifyLeave) {

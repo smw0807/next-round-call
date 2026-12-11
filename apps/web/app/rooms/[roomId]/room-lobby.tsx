@@ -8,6 +8,7 @@ import { enterRoom, RoomApiError, type Room } from "../../room-api";
 import { GamePicker } from "./game-picker";
 import { gameOptions } from "./game-options";
 import { LiarRound, RoundResult } from "./liar-round";
+import { OddBidRound, OddBidStandings } from "./oddbid-round";
 import { RoomLeaderboard } from "./room-leaderboard";
 import { RoomSetup } from "./room-setup";
 import { watchRoom } from "./room-presence";
@@ -24,7 +25,22 @@ type LobbyView =
 const isOlderRoom = (current: Room, incoming: Room) =>
   current.viewerId === incoming.viewerId && (current.gameRevision > incoming.gameRevision ||
     current.leaderboard.length > incoming.leaderboard.length ||
-    (current.phase !== "waiting" && incoming.phase === "waiting"));
+    (current.phase !== "waiting" && incoming.phase === "waiting") ||
+    (current.gameRevision === incoming.gameRevision && current.game?.kind === "oddbid" &&
+      incoming.game?.kind === "oddbid" && current.game.serverNow > incoming.game.serverNow));
+
+// 새 판을 시작한 뒤에도 직전 게임의 종류에 맞는 공개 결과를 보여 준다.
+const PreviousRound = ({ room, last = false }: { room: Room; last?: boolean }) => {
+  const result = room.previousResult;
+  if (!result) return null;
+  return <details className="room-details">
+    <summary>{last ? "마지막 판 결과" : "지난 판 결과"}</summary>
+    {"standings" in result
+      ? <OddBidStandings room={room} standings={result.standings} />
+      : <RoundResult previous={!last} result={result} leaderboard={room.leaderboard}
+          liarTurnName={`${result.liarNumber}번 ${result.liarNickname}`} />}
+  </details>;
+};
 
 // 초대 링크에는 현재 웹 출처와 방 식별자만 사용한다.
 const InviteLink = ({ roomId }: { roomId: string }) => {
@@ -168,29 +184,24 @@ const LobbyForAccount = ({ roomId, signedIn }: { roomId: string; signedIn: boole
         {isHost && <RoomSetup key={room.viewerId} room={room} onRoom={applyGameResponse} />}
       </>}
       {room.phase === "playing" && <>
-        {game ? <LiarRound key={`${room.viewerId}-${game.roundId}`} room={room}
+        {game?.kind === "oddbid" ? <OddBidRound key={game.roundId} room={room} game={game} isHost={isHost} onRoom={applyGameResponse} />
+          : game ? <LiarRound key={`${room.viewerId}-${game.roundId}`} room={room}
           isHost={isHost} game={game} onRoom={applyGameResponse} />
           : <p className="intro">{room.matchGameId ? "다음 판을 기다리고 있어요." :
             isHost ? "함께 플레이할 게임을 선택해 주세요." : "방장이 이번 경기의 게임을 선택하고 있어요."}</p>}
         {isHost && (!game || game.stage === "result") &&
           <GamePicker key={game?.roundId ?? room.matchNumber} room={room} onRoom={applyGameResponse} />}
         {previousResult && previousResult.roundId !== game?.roundId &&
-          <details key={previousResult.roundId} className="room-details">
-            <summary>지난 판 결과</summary>
-            <RoundResult previous result={previousResult} leaderboard={room.leaderboard}
-              liarTurnName={`${previousResult.liarNumber}번 ${previousResult.liarNickname}`} />
-          </details>}
+          <PreviousRound key={previousResult.roundId} room={room} />}
         {game ? <details className="room-details"><summary>방 초대 및 접속자</summary>{roomInfo}</details> : roomInfo}
       </>}
       <RoomLeaderboard room={room}>
         {finished && isHost && <GamePicker key={room.matchNumber} room={room} onRoom={applyGameResponse} />}
       </RoomLeaderboard>
       {finished && <>
-        {previousResult && <details className="room-details">
-          <summary>마지막 판 결과</summary>
-          <RoundResult result={previousResult} leaderboard={room.leaderboard}
-            liarTurnName={`${previousResult.liarNumber}번 ${previousResult.liarNickname}`} />
-        </details>}
+        {previousResult && ("standings" in previousResult
+          ? <OddBidStandings room={room} standings={previousResult.standings} />
+          : <PreviousRound room={room} last />)}
         <details className="room-details"><summary>방 초대 및 접속자</summary>{roomInfo}</details>
       </>}
       {syncError && <p className="error" role="status">{syncError}</p>}

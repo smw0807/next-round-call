@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, type OnModuleDestroy } from "@nestjs/common";
 import { AccountHistoryService } from "../account-history/account-history.service.js";
 import { LiarGame, type CompletedLiarRound } from "../games/liar/liar-game.js";
 import { LiarWordPool } from "../games/liar/liar-word-pool.js";
+import { OddBidGame, type CompletedOddBidRound } from "../games/oddbid/oddbid-game.js";
 import { MatchAccounts } from "./match-accounts.js";
 import { applyRoundPoints, rankMembers } from "./room-scoring.js";
 
@@ -20,9 +21,10 @@ type Membership = {
   checkingAccount?: Promise<Account>;
   accountUnavailable?: boolean;
 };
+type RoomGame = LiarGame | OddBidGame;
 type CompletedMatch = {
   matchNumber: number;
-  gameId: LiarGame["kind"];
+  gameId: RoomGame["kind"];
   targetScore: number;
   winnerIds: string[];
   leaderboard: ReturnType<typeof rankMembers>;
@@ -31,17 +33,18 @@ type Room = {
   id: string;
   phase: "waiting" | "playing" | "finished";
   matchNumber: number;
-  matchGameId: LiarGame["kind"] | null;
+  matchGameId: RoomGame["kind"] | null;
   matchHistory: readonly CompletedMatch[];
   targetScore: number;
   finalWinnerIds: string[];
   participantsBySession: Map<string, Membership>;
   host: Membership | undefined;
   hostReconnectUntil: number;
-  game: LiarGame | null;
+  game: RoomGame | null;
+  auctionTimer?: NodeJS.Timeout;
   liarWordPool: LiarWordPool;
   gameRevision: number;
-  previousResult: CompletedLiarRound | null;
+  previousResult: CompletedLiarRound | CompletedOddBidRound | null;
   roundAccounts: Map<string, string | null>;
   matchAccounts: MatchAccounts;
 };
@@ -138,11 +141,17 @@ const requireCurrentRevision = (current: number, expected: unknown) => {
 };
 
 @Injectable()
-export class RoomsService {
+export class RoomsService implements OnModuleDestroy {
+  private readonly logger = new Logger(RoomsService.name);
   private readonly rooms = new Map<string, Room>();
   private accountRequestNumber = 0;
 
   constructor(private readonly history: AccountHistoryService) {}
+
+  // 서버가 종료되면 방별 경매 마감 타이머도 해제한다.
+  onModuleDestroy() {
+    for (const room of this.rooms.values()) clearTimeout(room.auctionTimer);
+  }
 
   // 방과 첫 참가자를 함께 등록하고 방장 권한은 서버에서 부여한다.
   async create(session: string, input: unknown, authorization?: string) {
@@ -163,7 +172,7 @@ export class RoomsService {
   async join(id: string, session: string, input: unknown, authorization?: string) {
     const room = this.findRoom(id);
     const nickname = parseNickname(input);
-    this.retrySettlement(room);
+    this.syncGame(room);
     const existing = room.participantsBySession.get(session);
     if (existing) {
       const account = await this.updateAccount(existing, authorization);
@@ -185,7 +194,7 @@ export class RoomsService {
       }
       return this.snapshot(room, joined, account);
     }
-    this.retrySettlement(room);
+    this.syncGame(room);
     const member = createMembership(nickname);
     member.account = account;
     member.accountRequestNumber = requestNumber;
@@ -241,10 +250,7 @@ export class RoomsService {
       throw new ConflictException("현재 방 상태에서는 새 판을 시작할 수 없어요.");
     }
     const { game, accounts } = this.prepareRound(room, members, input);
-    room.game = game;
-    room.roundAccounts = accounts;
-    room.matchGameId = game.kind;
-    room.gameRevision++;
+    this.openRound(room, game, accounts);
     return this.snapshot(room, viewer, account);
   }
 
@@ -261,13 +267,10 @@ export class RoomsService {
     for (const member of room.participantsBySession.values()) member.matchScore = 0;
     room.phase = "playing";
     room.matchNumber++;
-    room.matchGameId = game.kind;
     room.targetScore = targetScore;
     room.finalWinnerIds = [];
-    room.game = game;
-    room.roundAccounts = accounts;
     room.matchAccounts = new MatchAccounts();
-    room.gameRevision++;
+    this.openRound(room, game, accounts);
     return this.snapshot(room, viewer, account);
   }
 
@@ -282,12 +285,17 @@ export class RoomsService {
     if (input.type === "cancel") {
       this.requireHost(room, viewer);
       if (game.stage === "result") throw new ConflictException("이미 끝난 판이에요.");
+      if (game.kind === "oddbid" && !game.canCancel) throw new ConflictException("마지막 경매가 마감되어 결과를 집계하고 있어요.");
+      clearTimeout(room.auctionTimer);
+      room.auctionTimer = undefined;
       room.game = null;
     } else {
+      if (game.kind === "oddbid" && !isPresent(viewer, Date.now())) {
+        throw new ForbiddenException("방에 다시 접속한 뒤 입찰해 주세요.");
+      }
       game.act(viewer.participant.id, input);
     }
     room.gameRevision++;
-    if (room.game) this.settleRound(room, room.game);
     return this.snapshot(room, viewer);
   }
 
@@ -327,7 +335,7 @@ export class RoomsService {
   private requireMember(room: Room, session?: string) {
     const member = session ? room.participantsBySession.get(session) : undefined;
     if (!member) throw new ForbiddenException("방에 입장해야 참가자를 볼 수 있습니다.");
-    this.retrySettlement(room);
+    this.syncGame(room);
     return member;
   }
 
@@ -389,13 +397,13 @@ export class RoomsService {
     const members = this.requireHost(room, viewer);
     const hostUpdate = this.updateAccount(viewer, authorization);
     const [account] = await Promise.all([hostUpdate, ...members.map(member => member.checkingAccount)]);
-    this.retrySettlement(room);
+    this.syncGame(room);
     return account;
   }
 
   // 첫 판과 후속 판의 입력·접속 조건을 공통으로 검사하고 공개 가능한 참가자 정보만 게임에 전달한다.
   private prepareRound(room: Room, members: Membership[], input: unknown) {
-    if (!isGameInput(input) || input.gameId !== "liar") {
+    if (!isGameInput(input) || (input.gameId !== "liar" && input.gameId !== "oddbid")) {
       throw new BadRequestException("지원하는 게임을 선택해 주세요.");
     }
     requireCurrentRevision(room.gameRevision, input.expectedRevision);
@@ -403,6 +411,9 @@ export class RoomsService {
       throw new ConflictException("이번 경기에서 선택한 게임으로 다음 판을 시작해 주세요.");
     }
     const players = members.map(({ participant: { id, nickname } }) => ({ id, nickname }));
+    if (input.gameId === "oddbid" && (players.length < 3 || players.length > 6)) {
+      throw new ConflictException("OddBid는 방장을 포함해 3~6명이 접속해야 시작할 수 있어요.");
+    }
     if (players.length < 3) {
       throw new ConflictException("방장을 포함해 3명 이상 접속해야 라이어 게임을 시작할 수 있어요.");
     }
@@ -412,18 +423,48 @@ export class RoomsService {
     const now = Date.now();
     const accounts = new Map(members.map(({ participant, account }) =>
       [participant.id, account && account.expiresAt > now ? account.userId : null]));
-    return { game: new LiarGame(players, room.liarWordPool.draw()), accounts };
+    const game = input.gameId === "oddbid" ? new OddBidGame(players) : new LiarGame(players, room.liarWordPool.draw());
+    return { game, accounts };
   }
 
-  // 로컬 저장이 실패했던 마지막 행동은 점수와 우승을 공개하기 전에 다시 정산한다.
-  private retrySettlement(room: Room) {
-    if (room.game?.stage === "result" && room.previousResult?.roundId !== room.game.roundId) {
-      this.settleRound(room, room.game);
+  // 판의 시작 명단과 게임을 함께 고정하고 경매라면 첫 마감을 예약한다.
+  private openRound(room: Room, game: RoomGame, accounts: Map<string, string | null>) {
+    clearTimeout(room.auctionTimer);
+    room.game = game;
+    room.roundAccounts = accounts;
+    room.matchGameId = game.kind;
+    room.gameRevision++;
+    if (game.kind === "oddbid") this.scheduleAuction(room, game);
+  }
+
+  // 요청이 없어도 낙찰과 정산이 진행된다. 로컬 전적 대기열 기록이 실패하면 같은 결과를 재시도한다.
+  private scheduleAuction(room: Room, game: OddBidGame) {
+    const deadline = game.nextDeadline;
+    if (deadline === null && room.previousResult?.roundId === game.roundId) return;
+    const delay = deadline === null ? 5_000 : Math.max(0, deadline - Date.now());
+    room.auctionTimer = setTimeout(() => {
+      room.auctionTimer = undefined;
+      if (room.game !== game) return;
+      try {
+        this.syncGame(room);
+      } catch {
+        this.logger.warn("경매 결과를 정산할 수 없어 다시 시도합니다.");
+      }
+      this.scheduleAuction(room, game);
+    }, delay).unref();
+  }
+
+  // 타이머가 지연된 사이 도착한 입찰이나 취소도 서버 마감 시각에 맞춰 처리한다.
+  private syncGame(room: Room) {
+    const game = room.game;
+    if (game?.kind === "oddbid" && game.advance(Date.now())) room.gameRevision++;
+    if (game?.stage === "result" && room.previousResult?.roundId !== game.roundId) {
+      this.settleRound(room, game);
     }
   }
 
   // 마지막으로 정산한 판의 ID와 점수를 함께 갱신해 재시도에도 같은 결과를 유지한다.
-  private settleRound(room: Room, game: LiarGame) {
+  private settleRound(room: Room, game: RoomGame) {
     const completed = game.completedRound;
     if (!completed || room.previousResult?.roundId === completed.result.roundId) return;
     const members = [...room.participantsBySession.values()];
@@ -453,7 +494,7 @@ export class RoomsService {
 
   // 응답은 요청자의 세션에 맞춰 구성하고 라운드 내부의 전체 역할·투표 정보는 보관한다.
   private snapshot(room: Room, viewer: Membership, account?: Account) {
-    this.retrySettlement(room);
+    this.syncGame(room);
     const viewerId = viewer.participant.id;
     const matchLeaderboard = rankMembers(room.participantsBySession.values(), "matchScore");
     const historyNotice = account && account.expiresAt > Date.now()
