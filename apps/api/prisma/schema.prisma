@@ -1,0 +1,25 @@
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  moduleFormat        = "esm"
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// Supabase SQL 마이그레이션이 외래 키, 검사 제약, 접근 정책을 관리한다.
+model AccountMatchResult {
+  userId      String   @map("user_id") @db.Uuid
+  roomId      String   @map("room_id") @db.Uuid
+  matchNumber Int      @map("match_number")
+  gameId      String   @map("game_id")
+  finishedAt  DateTime @map("finished_at") @db.Timestamptz(6)
+  won         Boolean
+  score       BigInt
+
+  @@id([userId, roomId, matchNumber])
+  @@index([userId, finishedAt(sort: Desc), roomId, matchNumber(sort: Desc)], map: "account_match_results_recent")
+  @@map("account_match_results")
+}

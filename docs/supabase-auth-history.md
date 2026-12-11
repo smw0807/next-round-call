@@ -33,7 +33,8 @@
 - Supabase Postgres에는 **완료 경기의 식별자와 게임 종류, 종료 시각, 계정별 승패와 경기 점수**를 저장한다. 현재 방은 `roomId`와 `matchNumber`로 경기를 구분한다. 같은 게임을 여러 번 해도 서로 다른 경기로 식별하고, 같은 경기와 계정 조합에는 결과 한 건만 허용한다. 게임별 집계는 이 결과에서 계산한다.
 - NestJS가 확정한 결과를 로컬 전송 대기열에 기록한다. 서버 전용 DB 함수가 한 경기의 결과를 한 트랜잭션으로 저장한다. 전송 전에 탈퇴한 계정이 있어도 나머지 참가자의 결과는 저장된다. DB 고유 제약으로 재전송 시 중복 승패를 방지한다.
 - 테이블, 고유 제약, DB 함수와 접근 정책이 [개인 전적 마이그레이션](../supabase/migrations/20261211000100_account_match_results.sql)에 들어 있다.
-- 개인 전적 테이블에 RLS(행 수준 보안)를 적용한다. 조회 함수는 호출자의 권한으로 실행되므로 인증된 계정은 본인의 최근 경기와 집계만 읽을 수 있다. 전적 기록 함수는 서버 전용 역할만 호출할 수 있다. [Supabase RLS](https://supabase.com/docs/guides/database/postgres/row-level-security)
+- NestJS는 Supabase Auth로 현재 요청을 검증한 뒤 Prisma로 Postgres를 조회한다. 한 트랜잭션에서 `authenticated` 역할과 검증된 사용자 ID를 설정하고, 같은 ID로 최근 30경기와 전체 승패를 조회한다. RLS는 DB에서도 조회 범위를 본인으로 제한한다. 다음 요청이 연결을 재사용해도 이전 사용자의 설정이 남지 않는다. [Supabase RLS](https://supabase.com/docs/guides/database/postgres/row-level-security)
+- 정산 쓰기는 Prisma에서 기존 서버 전용 함수를 호출한다. 읽기·쓰기 모두 API에만 설정한 `DATABASE_URL`을 사용한다. 스키마와 권한의 원본은 Supabase SQL 마이그레이션이다. Prisma 클라이언트는 API의 개발 서버 시작, 타입 검사 및 빌드 시 모델에서 생성한다.
 - 브라우저에서 Supabase를 사용할 때는 공개용 키만 사용한다. 서버 비밀 키와 사용자·게스트 세션 토큰은 브라우저 번들, 초대 링크, 저장소, 로그에 남기지 않는다. 전적 화면에 필요한 데이터에는 진행 중인 제시어·비공개 역할·개별 투표가 포함되지 않는다. [Supabase API 키](https://supabase.com/docs/guides/getting-started/api-keys)
 
 ## 구현 후 확인할 시나리오

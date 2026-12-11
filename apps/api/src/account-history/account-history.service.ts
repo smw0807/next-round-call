@@ -3,6 +3,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Injectable, Logger, ServiceUnavailableException, UnauthorizedException, type OnModuleDestroy, type OnModuleInit } from "@nestjs/common";
+import { MatchHistoryRepository } from "./match-history.repository.js";
 
 export type HistoryRow = {
   roomId: string; matchNumber: number; gameId: string; finishedAt: string;
@@ -25,7 +26,7 @@ export class AccountHistoryService implements OnModuleInit, OnModuleDestroy {
   private readonly log = new Logger(AccountHistoryService.name);
   private readonly url = process.env.SUPABASE_URL?.replace(/\/$/, "");
   private readonly publicKey = process.env.SUPABASE_PUBLISHABLE_KEY;
-  private readonly secret = process.env.SUPABASE_SECRET_KEY;
+  private readonly repository = process.env.DATABASE_URL ? new MatchHistoryRepository(process.env.DATABASE_URL) : undefined;
   private readonly queueFile = resolve(process.env.HISTORY_OUTBOX_PATH || ".data/history-outbox.sqlite");
   private readonly verified = new Map<string, { account: VerifiedAccount; recheckAt: number }>();
   private db?: DatabaseSync;
@@ -47,19 +48,23 @@ export class AccountHistoryService implements OnModuleInit, OnModuleDestroy {
     clearInterval(this.timer);
     await this.flushing;
     this.db?.close();
+    await this.repository?.close();
   }
 
   // Supabase Auth가 확인한 사용자만 방의 전적 소유자로 연결한다.
-  async identify(authorization: string | undefined): Promise<VerifiedAccount | null> {
+  async identify(authorization: string | undefined, { fresh = false } = {}): Promise<VerifiedAccount | null> {
     const token = /^Bearer ([^\s]+)$/i.exec(authorization ?? "")?.[1];
     if (!token) return null;
     const expiresAt = tokenExpiry(token);
     if (expiresAt <= Date.now()) return null;
     const digest = createHash("sha256").update(token).digest("hex");
     const cached = this.verified.get(digest);
-    if (cached && cached.recheckAt > Date.now()) return cached.account;
-    const response = await this.userRequest("/auth/v1/user", token);
-    if (response.status === 401 || response.status === 403) return null;
+    if (!fresh && cached && cached.recheckAt > Date.now()) return cached.account;
+    const response = await this.requestAuthUser(token);
+    if (response.status === 401 || response.status === 403) {
+      this.verified.delete(digest);
+      return null;
+    }
     if (!response.ok) throw new ServiceUnavailableException("로그인 정보를 확인할 수 없어요. 잠시 후 다시 시도해 주세요.");
     const user: unknown = await response.json();
     if (!user || typeof user !== "object" || !("id" in user) || typeof user.id !== "string" ||
@@ -71,13 +76,16 @@ export class AccountHistoryService implements OnModuleInit, OnModuleDestroy {
     return account;
   }
 
-  // 사용자 JWT로 호출해 API와 DB 양쪽에서 조회 범위를 본인으로 제한한다.
+  // 매 조회마다 Supabase Auth에서 확인한 계정 ID만 전적 저장소에 전달한다.
   async readHistory(authorization: string | undefined) {
-    if (!authorization || !await this.identify(authorization)) throw new UnauthorizedException("내 전적을 보려면 로그인해 주세요.");
-    const response = await this.userRequest("/rest/v1/rpc/my_game_history", authorization.slice(7), "POST");
-    if (response.status === 401) throw new UnauthorizedException("다시 로그인해 주세요.");
-    if (!response.ok) throw new ServiceUnavailableException("내 전적을 불러올 수 없어요. 잠시 후 다시 시도해 주세요.");
-    return response.json();
+    const account = await this.identify(authorization, { fresh: true });
+    if (!account) throw new UnauthorizedException("내 전적을 보려면 로그인해 주세요.");
+    if (!this.repository) throw new ServiceUnavailableException("개인 전적 데이터베이스 연결 설정을 확인해 주세요.");
+    try {
+      return await this.repository.readHistory(account.userId);
+    } catch {
+      throw new ServiceUnavailableException("내 전적을 불러올 수 없어요. 잠시 후 다시 시도해 주세요.");
+    }
   }
 
   // 정산 확정 전에 경기 하나의 모든 계정 결과를 한 행으로 디스크에 커밋한다.
@@ -98,13 +106,13 @@ export class AccountHistoryService implements OnModuleInit, OnModuleDestroy {
     return !!this.db?.prepare("SELECT 1 FROM pending_matches WHERE room = ? AND match = ?").get(roomId, matchNumber);
   }
 
-  // 공개 키와 사용자 토큰은 이 프로젝트의 고정된 Auth/Data API에만 전달한다.
-  private async userRequest(path: string, token: string, method = "GET") {
+  // 공개 키와 사용자 토큰을 해당 프로젝트의 Auth API에만 전달한다.
+  private async requestAuthUser(token: string) {
     if (!this.url || !this.publicKey) throw new ServiceUnavailableException("Supabase 연결 설정을 확인해 주세요.");
     try {
-      return await fetch(this.url + path, {
-        method, headers: { apikey: this.publicKey, Authorization: "Bearer " + token, "Content-Type": "application/json" },
-        body: method === "POST" ? "{}" : undefined, redirect: "error", signal: AbortSignal.timeout(6000),
+      return await fetch(this.url + "/auth/v1/user", {
+        headers: { apikey: this.publicKey, Authorization: "Bearer " + token },
+        redirect: "error", signal: AbortSignal.timeout(6000),
       });
     } catch {
       throw new ServiceUnavailableException("Supabase에 연결할 수 없어요. 잠시 후 다시 시도해 주세요.");
@@ -127,31 +135,24 @@ export class AccountHistoryService implements OnModuleInit, OnModuleDestroy {
 
   // 한 프로세스에서 한 번에 한 작업자가 전송하고 DB 응답 유실 시 같은 배치를 재시도한다.
   private flush() {
-    if (this.stopping || this.flushing || !this.db || !this.secret || !this.url) return;
-    this.flushing = this.sendPending(this.db, this.url, this.secret)
+    if (this.stopping || this.flushing || !this.db || !this.repository) return;
+    this.flushing = this.sendPending(this.db, this.repository)
       .catch(() => this.log.warn("개인 전적 전송 대기열을 다시 확인합니다."))
       .finally(() => { this.flushing = undefined; });
   }
 
   // DB 함수가 탈퇴자를 제외한 참가자의 결과를 한 번에 저장한다. 유일 키로 이미 반영된 재시도를 흡수한다.
-  private async sendPending(db: DatabaseSync, url: string, secret: string) {
+  private async sendPending(db: DatabaseSync, repository: MatchHistoryRepository) {
     const rows = db.prepare("SELECT room, match, payload FROM pending_matches WHERE retry_at <= ? ORDER BY rowid LIMIT 20")
       .all(Date.now());
     for (const row of rows) {
       if (this.stopping) return;
       try {
-        const response = await fetch(url + "/rest/v1/rpc/record_match_results", {
-          method: "POST", headers: {
-            apikey: secret, ...(secret.startsWith("eyJ") && { Authorization: "Bearer " + secret }),
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ results: JSON.parse(String(row.payload)) }), redirect: "error", signal: AbortSignal.timeout(8000),
-        });
-        if (!response.ok) throw new Error("전적 저장 실패");
+        await repository.recordMatch(String(row.payload));
         db.prepare("DELETE FROM pending_matches WHERE room = ? AND match = ?").run(row.room, row.match);
       } catch {
         db.prepare("UPDATE pending_matches SET retry_at = ? WHERE room = ? AND match = ?").run(Date.now() + 30_000, row.room, row.match);
-        this.log.warn("개인 전적 저장을 재시도합니다. Supabase 연결, 서버 키, 마이그레이션을 확인해 주세요.");
+        this.log.warn("개인 전적 저장을 재시도합니다. 데이터베이스 연결과 마이그레이션을 확인해 주세요.");
       }
     }
   }

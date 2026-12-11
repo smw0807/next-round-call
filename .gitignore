@@ -8,5 +8,6 @@ apps/web/next-env.d.ts
 !.env.example
 .DS_Store
 apps/api/.data/
+apps/api/src/generated/prisma/
 supabase/.temp/
 supabase/.branches/
