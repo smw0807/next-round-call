@@ -66,6 +66,35 @@ const lastVoteOf = async ({ path, players }, game) => {
   return () => send(actions, players.at(-1), { type: "vote", targetId: players[0].id });
 };
 
+test("로그인 확인을 기다리던 게임 시작 요청은 방장이 바뀌면 거절된다", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const host = { cookie: await startGuest() };
+  const friend = { cookie: await startGuest() };
+  const room = await stateOf(send("/rooms", host, { nickname: "방장" }));
+  const path = "/rooms/" + room.roomId;
+  await stateOf(send(path + "/join", friend, { nickname: "친구" }));
+  const tab = { connectionId: "f".repeat(32) };
+  await stateOf(send(path + "/presence", host, tab));
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  t.mock.method(AccountHistoryService.prototype, "identify", () => {
+    entered.resolve();
+    return release.promise;
+  });
+  // 이전 화면의 요청은 상태 번호가 없어도 인증 확인 뒤 현재 방장을 다시 검사해야 한다.
+  const pending = send(path + "/start", { ...host, account: "host-account" }, {});
+  await entered.promise;
+  assert.equal((await send(path + "/leave", host, tab)).status, 204);
+  now += 5_000;
+  release.resolve({ userId: "host-account", expiresAt: now + 60_000 });
+  assert.equal((await pending).status, 403);
+  const current = await stateOf(send(path, friend));
+  assert.equal(current.phase, "waiting");
+  assert.deepEqual(current.participants.filter(p => p.isHost).map(p => p.id), [current.viewerId]);
+  assert.equal((await send(path + "/start", friend, {})).status, 200);
+});
+
 test("최초 입장의 인증 확인이 실패하면 참가자·순위에 남지 않고 다른 사람은 정상적으로 게임을 시작한다", async t => {
   captureHistory(t);
   const room = await setupRoom([null, null, null]);

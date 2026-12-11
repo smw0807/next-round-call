@@ -75,7 +75,9 @@ test("없는 방은 404이고 잘못된 닉네임으로는 참가자가 등록�
   assert.equal(valid.status, 200);
 });
 
-test("마지막 탭만 닫히면 목록에서 사라지고 다시 연 방장은 같은 ID로 복귀한다", async () => {
+test("방장의 다른 탭이 열려 있거나 마지막 탭을 5초 안에 새로 열면 권한이 유지된다", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
   const host = await startGuest();
   const guest = await startGuest();
   const room = await createRoom(host);
@@ -91,15 +93,101 @@ test("마지막 탭만 닫히면 목록에서 사라지고 다시 연 방장은 
     assert.deepEqual((await response.json()).participants, snapshot.participants);
   }
   assert.equal((await request(`${path}/leave`, host, firstTab)).status, 204);
+  now += 5_001;
   assert.deepEqual((await (await request(path, guest)).json()).participants, snapshot.participants);
   assert.equal((await request(`${path}/leave`, host, secondTab)).status, 204);
   // 먼저 보낸 접속 확인이 종료 알림 뒤에 도착해도 탭이 되살아나지 않는다.
   await request(`${path}/presence`, host, secondTab);
+  now += 4_999;
   const afterClose = await (await request(path, guest)).json();
   assert.deepEqual(afterClose.participants, [snapshot.participants[1]]);
   const restored = await (await request(`${path}/presence`, host, { connectionId: "d".repeat(32) })).json();
   assert.equal(restored.viewerId, originalHost.id);
   assert.deepEqual(restored.participants, snapshot.participants);
+});
+
+test("마지막 탭 종료 5초 뒤 남아 있는 참가자의 입장 순서대로 방장 권한이 넘어간다", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const host = await startGuest();
+  const room = await createRoom(host);
+  const path = `/rooms/${room.roomId}`;
+  const tab = { connectionId: "a".repeat(32) };
+  const members = [];
+  for (const nickname of ["자리 비움", "첫 후임", "다음 후임"]) {
+    const cookie = await startGuest();
+    const joined = await request(path + "/join", cookie, { nickname });
+    assert.equal(joined.status, 200);
+    members.push({ cookie, id: (await joined.json()).viewerId });
+  }
+  const [away, first, second] = members;
+  for (const cookie of [away.cookie, host]) {
+    assert.equal((await request(path + "/presence", cookie, tab)).status, 200);
+    assert.equal((await request(path + "/leave", cookie, tab)).status, 204);
+  }
+  now += 4_999;
+  assert.equal((await request(path + "/start", first.cookie, {})).status, 403);
+  // 같은 종료 알림을 다시 보내도 인계 시간이 늦춰지지 않는다.
+  assert.equal((await request(path + "/leave", host, tab)).status, 204);
+  now += 1;
+  const views = await Promise.all([second, first].map(async member => (await request(path, member.cookie)).json()));
+  for (const view of views) {
+    assert.deepEqual(view.participants.filter(p => p.isHost).map(p => p.id), [first.id]);
+    assert.ok(view.gameRevision > room.gameRevision);
+  }
+  assert.equal(views[0].gameRevision, views[1].gameRevision);
+  const goal = { expectedRevision: views[0].gameRevision, targetScore: 4 };
+  assert.equal((await request(path + "/target-score", host, goal)).status, 403);
+  assert.equal((await request(path + "/target-score", first.cookie, goal)).status, 200);
+  assert.equal((await request(path + "/presence", first.cookie, tab)).status, 200);
+  assert.equal((await request(path + "/leave", first.cookie, tab)).status, 204);
+  now += 5_000;
+  assert.equal((await request(path + "/start", first.cookie, {})).status, 403);
+  assert.equal((await request(path + "/start", second.cookie, {})).status, 200);
+  const returned = await (await request(path + "/join", host, { nickname: "복귀" })).json();
+  assert.equal(returned.viewerId, room.viewerId);
+  assert.deepEqual(returned.participants.filter(p => p.isHost).map(p => p.id), [second.id]);
+  assert.equal(returned.targetScore, 4);
+});
+
+for (const recovery of ["presence", "join"]) {
+  test(`종료 알림 없이 15초 만료 후 이전 방장의 ${recovery} 요청이 먼저 와도 권한이 넘어간다`, async t => {
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const host = await startGuest();
+    const guest = await startGuest();
+    const room = await createRoom(host);
+    const path = `/rooms/${room.roomId}`;
+    const tab = { connectionId: "a".repeat(32) };
+    assert.equal((await request(path + "/presence", host, tab)).status, 200);
+    const friend = await (await request(path + "/join", guest, { nickname: "친구" })).json();
+    now += 14_999;
+    const before = await (await request(path + "/presence", guest, tab)).json();
+    assert.deepEqual(before.participants, friend.participants);
+    now += 1;
+    const restored = await (await request(`${path}/${recovery}`, host, recovery === "join" ? { nickname: "복귀" } : tab)).json();
+    assert.equal(restored.viewerId, room.viewerId);
+    assert.deepEqual(restored.participants.filter(p => p.isHost).map(p => p.id), [friend.viewerId]);
+    assert.equal((await request(path + "/start", host, {})).status, 403);
+  });
+}
+
+test("빈 방은 조회로 방장을 만들지 않고 다음으로 입장한 세션이 운영한다", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const former = await startGuest();
+  const guest = await startGuest();
+  const room = await createRoom(former);
+  const path = `/rooms/${room.roomId}`;
+  now += 15_001;
+  const empty = await (await request(path, former)).json();
+  assert.deepEqual(empty.participants, []);
+  assert.equal((await request(path + "/start", former, {})).status, 403);
+  assert.equal((await request(path, guest)).status, 403);
+  const joined = await (await request(path + "/join", guest, { nickname: "새 참가자" })).json();
+  assert.deepEqual(joined.participants, [{ id: joined.viewerId, nickname: "새 참가자", isHost: true }]);
+  const returned = await (await request(path + "/presence", former, { connectionId: "b".repeat(32) })).json();
+  assert.deepEqual(returned.participants.filter(p => p.isHost).map(p => p.id), [joined.viewerId]);
 });
 
 test("종료 알림이 누락되면 만료되고 복구된 탭은 원래 신원을 사용한다", async (t) => {

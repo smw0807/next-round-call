@@ -303,6 +303,53 @@ const finishFor = async ({ players, act }, winnerId) => {
   return last.json();
 };
 
+test("방장이 교체되어도 현재 판과 최종 순위가 유지되고 새 방장이 판 중단과 재경기를 진행한다", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const room = await gatherPlayers();
+  const { host, path, cookies } = room;
+  const [successorId, successor] = [...cookies][1];
+  assert.equal((await request(path + "/target-score", host, { targetScore: 1, expectedRevision: 0 })).status, 200);
+  const started = await (await request(path + "/start", host, {})).json();
+  const round = await selectRound(room, started.gameRevision);
+  const [firstPlayer] = round.players;
+  assert.equal((await round.act(firstPlayer.cookie, { type: "clue", text: "첫 번째 힌트" })).status, 200);
+  const before = await (await request(path, successor)).json();
+
+  const tab = { connectionId: "a".repeat(32) };
+  const newTab = { connectionId: "b".repeat(32) };
+  assert.equal((await request(path + "/presence", host, tab)).status, 200);
+  assert.equal((await request(path + "/leave", host, tab)).status, 204);
+  now += 5_000;
+  const transferred = await (await request(path, successor)).json();
+  assert.deepEqual(transferred.game, before.game);
+  assert.deepEqual(transferred.participants.filter(p => p.isHost).map(p => p.id), [successorId]);
+  assert.equal((await request(path + "/presence", host, newTab)).status, 200);
+  assert.equal((await round.act(host, { type: "cancel" })).status, 403);
+  const canceled = await (await round.act(successor, { type: "cancel" })).json();
+  assert.equal(canceled.game, null);
+  const selection = { gameId: "liar", expectedRevision: canceled.gameRevision };
+  assert.equal((await request(path + "/games", host, selection)).status, 403);
+  const restarted = await (await request(path + "/games", successor, selection)).json();
+  const finished = await finishFor(await readRound(room, restarted.game), successorId);
+  assert.equal(finished.phase, "finished");
+
+  // 결과 화면에서 후임 방장까지 나가면 남은 사람도 확정된 점수를 이어서 재경기할 수 있다.
+  assert.equal((await request(path + "/presence", successor, tab)).status, 200);
+  assert.equal((await request(path + "/leave", successor, tab)).status, 204);
+  now += 5_000;
+  const returned = await (await request(path + "/presence", successor, newTab)).json();
+  assert.deepEqual(returned.participants.filter(p => p.isHost).map(p => p.id), [started.viewerId]);
+  assert.deepEqual(returned.leaderboard, finished.leaderboard);
+  assert.deepEqual(returned.finalWinnerIds, finished.finalWinnerIds);
+  assert.deepEqual(returned.matchHistory, finished.matchHistory);
+  const rematch = { gameId: "liar", targetScore: 2, expectedRevision: returned.gameRevision };
+  assert.equal((await request(path + "/matches", successor, rematch)).status, 403);
+  const next = await (await request(path + "/matches", host, rematch)).json();
+  assert.equal(next.matchNumber, 2);
+  assert.deepEqual(next.leaderboard, finished.leaderboard);
+});
+
 const catalog = wordGroups.flatMap(({ category, words }) => words.map(word => ({ category, word })));
 const categoryByWord = new Map(catalog.map(({ category, word }) => [word, category]));
 
@@ -474,6 +521,7 @@ for (const side of ["liar", "citizens"]) {
     const { players, game, act } = await selectRound(room, started.gameRevision);
     const liar = players.find(player => player.role === "liar");
     const citizens = players.filter(player => player.role === "civilian");
+    const away = citizens.find(player => player.cookie !== host);
     for (const player of players) {
       assert.equal((await act(player.cookie, { type: "clue", text: "한 줄 설명" })).status, 200);
     }
@@ -486,7 +534,7 @@ for (const side of ["liar", "citizens"]) {
       const guessing = await (await request(path, host)).json();
       assert.equal(guessing.phase, "playing");
       assert.deepEqual(guessing.finalWinnerIds, []);
-      const leavingCitizen = citizens[0].cookie;
+      const leavingCitizen = away.cookie;
       const tab = { connectionId: "e".repeat(32) };
       assert.equal((await request(path + "/presence", leavingCitizen, tab)).status, 200);
       assert.equal((await request(path + "/leave", leavingCitizen, tab)).status, 204);
@@ -502,7 +550,7 @@ for (const side of ["liar", "citizens"]) {
     assert.equal(final.previousResult.roundId, game.roundId);
     const winningIds = (side === "liar" ? [liar] : citizens).map(player => player.id);
     assert.deepEqual(final.finalWinnerIds, winningIds);
-    if (side === "citizens") assert.ok(final.participants.every(entry => entry.id !== citizens[0].id));
+    if (side === "citizens") assert.ok(final.participants.every(entry => entry.id !== away.id));
     for (const row of final.leaderboard) assert.equal(row.score, winningIds.includes(row.id) ? 1 : 0);
 
     const version = { expectedRevision: final.gameRevision };

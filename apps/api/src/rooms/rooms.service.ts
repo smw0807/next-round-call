@@ -6,7 +6,7 @@ import { LiarWordPool } from "../games/liar/liar-word-pool.js";
 import { MatchAccounts } from "./match-accounts.js";
 import { applyRoundPoints, rankMembers } from "./room-scoring.js";
 
-type Participant = { id: string; nickname: string; isHost: boolean };
+type Participant = { id: string; nickname: string };
 type Connection = { closed: boolean; expiresAt: number };
 type Account = Awaited<ReturnType<AccountHistoryService["identify"]>>;
 type Membership = {
@@ -36,6 +36,8 @@ type Room = {
   targetScore: number;
   finalWinnerIds: string[];
   participantsBySession: Map<string, Membership>;
+  host: Membership | undefined;
+  hostReconnectUntil: number;
   game: LiarGame | null;
   liarWordPool: LiarWordPool;
   gameRevision: number;
@@ -46,13 +48,14 @@ type Room = {
 
 const presenceTimeoutMs = 15_000;
 const closedConnectionRetentionMs = 60_000;
+const hostReconnectGraceMs = 5_000;
 
 /**
  * 방 생성·입장 직후에는 대기실이 첫 접속 확인을 보낼 동안만 임시로 표시한다.
- * @example const host = createMembership("별", true);
+ * @example const host = createMembership("별");
  */
-const createMembership = (nickname: string, isHost: boolean): Membership => ({
-  participant: { id: randomUUID(), nickname, isHost },
+const createMembership = (nickname: string): Membership => ({
+  participant: { id: randomUUID(), nickname },
   totalScore: 0,
   matchScore: 0,
   joiningUntil: Date.now() + presenceTimeoutMs,
@@ -144,9 +147,9 @@ export class RoomsService {
   // 방과 첫 참가자를 함께 등록하고 방장 권한은 서버에서 부여한다.
   async create(session: string, input: unknown, authorization?: string) {
     const nickname = parseNickname(input);
-    const host = createMembership(nickname, true);
+    const host = createMembership(nickname);
     const room: Room = {
-      id: randomUUID(), phase: "waiting", participantsBySession: new Map([[session, host]]),
+      id: randomUUID(), phase: "waiting", participantsBySession: new Map([[session, host]]), host, hostReconnectUntil: 0,
       matchNumber: 1, matchGameId: null, matchHistory: [],
       targetScore: 3, finalWinnerIds: [], game: null, gameRevision: 0, previousResult: null,
       liarWordPool: new LiarWordPool(), roundAccounts: new Map(), matchAccounts: new MatchAccounts(),
@@ -164,7 +167,8 @@ export class RoomsService {
     const existing = room.participantsBySession.get(session);
     if (existing) {
       const account = await this.updateAccount(existing, authorization);
-      if (!isPresent(existing, Date.now())) existing.joiningUntil = Date.now() + presenceTimeoutMs;
+      const now = Date.now();
+      if (!this.refreshPresence(room, now).includes(existing)) existing.joiningUntil = now + presenceTimeoutMs;
       return this.snapshot(room, existing, account);
     }
 
@@ -182,7 +186,7 @@ export class RoomsService {
       return this.snapshot(room, joined, account);
     }
     this.retrySettlement(room);
-    const member = createMembership(nickname, false);
+    const member = createMembership(nickname);
     member.account = account;
     member.accountRequestNumber = requestNumber;
     room.participantsBySession.set(session, member);
@@ -201,7 +205,7 @@ export class RoomsService {
   setTargetScore(id: string, session: string | undefined, input: unknown) {
     const room = this.findRoom(id);
     const viewer = this.requireMember(room, session);
-    if (!viewer.participant.isHost) throw new ForbiddenException("방장만 목표 점수를 설정할 수 있어요.");
+    this.requireHost(room, viewer);
     if (room.phase !== "waiting") throw new ConflictException("목표 점수는 게임 시작 전에만 바꿀 수 있어요.");
     const settings = isGameInput(input) ? input : {};
     const targetScore = parseTargetScore(settings.targetScore);
@@ -217,8 +221,9 @@ export class RoomsService {
   async start(id: string, session?: string, expectedRevision?: unknown, authorization?: string) {
     const room = this.findRoom(id);
     const viewer = this.requireMember(room, session);
-    if (!viewer.participant.isHost) throw new ForbiddenException("방장만 게임을 시작할 수 있습니다.");
+    this.requireHost(room, viewer);
     const account = await this.updateAccount(viewer, authorization);
+    this.requireHost(room, viewer);
     if (room.phase === "waiting") {
       if (expectedRevision !== undefined) requireCurrentRevision(room.gameRevision, expectedRevision);
       room.phase = "playing";
@@ -230,12 +235,12 @@ export class RoomsService {
   async selectGame(id: string, session: string | undefined, input: unknown, authorization?: string) {
     const room = this.findRoom(id);
     const viewer = this.requireMember(room, session);
-    if (!viewer.participant.isHost) throw new ForbiddenException("방장만 게임을 선택할 수 있어요.");
     const account = await this.waitForRoundAccounts(room, viewer, authorization);
+    const members = this.requireHost(room, viewer);
     if (room.phase !== "playing" || (room.game && room.game.stage !== "result")) {
       throw new ConflictException("현재 방 상태에서는 새 판을 시작할 수 없어요.");
     }
-    const { game, accounts } = this.prepareRound(room, viewer, input);
+    const { game, accounts } = this.prepareRound(room, members, input);
     room.game = game;
     room.roundAccounts = accounts;
     room.matchGameId = game.kind;
@@ -247,11 +252,11 @@ export class RoomsService {
   async startMatch(id: string, session: string | undefined, input: unknown, authorization?: string) {
     const room = this.findRoom(id);
     const viewer = this.requireMember(room, session);
-    if (!viewer.participant.isHost) throw new ForbiddenException("방장만 새 게임을 시작할 수 있어요.");
     const account = await this.waitForRoundAccounts(room, viewer, authorization);
+    const members = this.requireHost(room, viewer);
     if (room.phase !== "finished") throw new ConflictException("이번 경기가 끝난 뒤 새 게임을 시작할 수 있어요.");
     const targetScore = parseTargetScore(isGameInput(input) ? input.targetScore : undefined);
-    const { game, accounts } = this.prepareRound(room, viewer, input);
+    const { game, accounts } = this.prepareRound(room, members, input);
 
     for (const member of room.participantsBySession.values()) member.matchScore = 0;
     room.phase = "playing";
@@ -275,7 +280,7 @@ export class RoomsService {
     if (!game || game.roundId !== roundId) throw new ConflictException("현재 진행 중인 판을 확인해 주세요.");
     if (!isGameInput(input)) throw new BadRequestException("게임 행동을 확인해 주세요.");
     if (input.type === "cancel") {
-      if (!viewer.participant.isHost) throw new ForbiddenException("방장만 진행 중인 판을 중단할 수 있어요.");
+      this.requireHost(room, viewer);
       if (game.stage === "result") throw new ConflictException("이미 끝난 판이에요.");
       room.game = null;
     } else {
@@ -291,10 +296,11 @@ export class RoomsService {
     const room = this.findRoom(id);
     const viewer = this.requireMember(room, session);
     const connectionId = parseConnectionId(input);
-    const connection = viewer.connections.get(connectionId);
     const now = Date.now();
-    viewer.joiningUntil = 0;
-    if (!connection?.closed || connection.expiresAt <= now) {
+    // 복귀로 접속 기한을 연장하기 전에 이미 만료된 방장 권한을 먼저 인계한다.
+    this.refreshPresence(room, now);
+    if (!viewer.connections.get(connectionId)?.closed) {
+      viewer.joiningUntil = 0;
       viewer.connections.set(connectionId, { closed: false, expiresAt: now + presenceTimeoutMs });
       const account = await this.updateAccount(viewer, authorization);
       return this.snapshot(room, viewer, account);
@@ -304,10 +310,17 @@ export class RoomsService {
 
   // 페이지 종료 알림은 그 문서만 닫고 같은 세션의 다른 탭과 참가자 신원은 유지한다.
   leave(id: string, session: string | undefined, input: unknown) {
-    const member = this.requireMember(this.findRoom(id), session);
+    const room = this.findRoom(id);
+    const member = this.requireMember(room, session);
     const connectionId = parseConnectionId(input);
+    const now = Date.now();
+    const wasOnline = this.refreshPresence(room, now).includes(member);
+    if (member.connections.get(connectionId)?.closed) return;
     member.joiningUntil = 0;
-    member.connections.set(connectionId, { closed: true, expiresAt: Date.now() + closedConnectionRetentionMs });
+    member.connections.set(connectionId, { closed: true, expiresAt: now + closedConnectionRetentionMs });
+    if (member === room.host && wasOnline && !isPresent(member, now)) {
+      room.hostReconnectUntil = now + hostReconnectGraceMs;
+    }
   }
 
   // 현재 방에 등록된 세션만 목록과 접속 상태에 접근할 수 있다.
@@ -325,11 +338,27 @@ export class RoomsService {
     return room;
   }
 
-  // 같은 시점의 탭 접속 기한을 기준으로 참가자를 한 번씩 집계한다.
-  private presentMembers(room: Room) {
-    const now = Date.now();
-    return [...room.participantsBySession.values()]
+  // 입장 순서대로 접속자를 확인해 방장이 떠났으면 가장 먼저 입장한 접속자에게 인계한다.
+  private refreshPresence(room: Room, now = Date.now()) {
+    const online = [...room.participantsBySession.values()]
       .filter((member) => isPresent(member, now));
+    if (room.host && online.includes(room.host)) {
+      room.hostReconnectUntil = 0;
+    } else if (room.hostReconnectUntil <= now && room.host !== online[0]) {
+      room.host = online[0];
+      room.hostReconnectUntil = 0;
+      room.gameRevision++;
+    }
+    return online;
+  }
+
+  // 재접속 유예 중에는 자리를 보존하되 접속이 끊긴 세션의 방장 동작은 거절한다.
+  private requireHost(room: Room, viewer: Membership) {
+    const online = this.refreshPresence(room);
+    if (room.host !== viewer || !online.includes(viewer)) {
+      throw new ForbiddenException("현재 접속 중인 방장만 이 작업을 할 수 있어요.");
+    }
+    return online;
   }
 
   // 로그아웃 이후 늦게 도착한 검증 결과가 이전 계정을 복원하지 않게 한다.
@@ -357,14 +386,15 @@ export class RoomsService {
 
   // 판 시작 직전에 접속해 계정 확인 중인 사람의 전적까지 같은 시점에 고정한다.
   private async waitForRoundAccounts(room: Room, viewer: Membership, authorization?: string) {
+    const members = this.requireHost(room, viewer);
     const hostUpdate = this.updateAccount(viewer, authorization);
-    const [account] = await Promise.all([hostUpdate, ...this.presentMembers(room).map(member => member.checkingAccount)]);
+    const [account] = await Promise.all([hostUpdate, ...members.map(member => member.checkingAccount)]);
     this.retrySettlement(room);
     return account;
   }
 
   // 첫 판과 후속 판의 입력·접속 조건을 공통으로 검사하고 공개 가능한 참가자 정보만 게임에 전달한다.
-  private prepareRound(room: Room, viewer: Membership, input: unknown) {
+  private prepareRound(room: Room, members: Membership[], input: unknown) {
     if (!isGameInput(input) || input.gameId !== "liar") {
       throw new BadRequestException("지원하는 게임을 선택해 주세요.");
     }
@@ -372,9 +402,8 @@ export class RoomsService {
     if (room.phase === "playing" && room.matchGameId !== null && room.matchGameId !== input.gameId) {
       throw new ConflictException("이번 경기에서 선택한 게임으로 다음 판을 시작해 주세요.");
     }
-    const members = this.presentMembers(room);
     const players = members.map(({ participant: { id, nickname } }) => ({ id, nickname }));
-    if (players.length < 3 || !players.some((player) => player.id === viewer.participant.id)) {
+    if (players.length < 3) {
       throw new ConflictException("방장을 포함해 3명 이상 접속해야 라이어 게임을 시작할 수 있어요.");
     }
     if (members.some(member => member.checkingAccount || member.accountUnavailable)) {
@@ -433,7 +462,7 @@ export class RoomsService {
       : null;
     return {
       roomId: room.id, phase: room.phase, viewerId, historyNotice,
-      participants: this.presentMembers(room).map(member => member.participant),
+      participants: this.refreshPresence(room).map(member => ({ ...member.participant, isHost: member === room.host })),
       targetScore: room.targetScore, finalWinnerIds: room.finalWinnerIds,
       matchNumber: room.matchNumber, matchGameId: room.matchGameId, matchHistory: room.matchHistory,
       matchLeaderboard,
