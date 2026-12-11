@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "prisma:generate": "prisma generate",
+    "prisma:generate": "prisma generate --no-hints",
     "dev": "pnpm run prisma:generate && nest start --watch",
     "build": "pnpm run prisma:generate && nest build",
     "test": "pnpm run build && node --test test/*.test.mjs",
