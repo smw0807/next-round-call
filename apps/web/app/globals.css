@@ -12,13 +12,16 @@
 
 * { box-sizing: border-box; }
 body { margin: 0; min-height: 100vh; line-height: 1.5; }
-header { border-bottom: 1px solid var(--line); }
+.site-header {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding-inline: max(16px, calc((100% - 960px) / 2));
+  border-bottom: 1px solid var(--line);
+}
 .brand {
   display: flex;
   align-items: center;
   gap: 12px;
   width: fit-content;
-  margin-left: max(24px, calc((100% - 960px) / 2));
   padding: 18px 0;
   color: var(--ink);
   font-weight: 850;
@@ -173,3 +176,19 @@ a { color: var(--accent); }
 .match-history p, .match-history small { color: var(--muted); font-size: .9rem; }
 .match-history small { margin-left: 4px; font-weight: 400; }
 .match-history strong { overflow-wrap: anywhere; }
+
+.account-nav { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 10px; }
+.account-nav a, .account-nav button { font-weight: 650; font-size: .92rem; }
+.account-nav button { padding: 6px 10px; }
+.account-nav .error { flex-basis: 100%; text-align: right; }
+.google-login { width: 100%; }
+.email-form { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line); }
+.email-form label:not(:first-child) { margin-top: 12px; }
+.email-form .feedback { margin-top: 12px; }
+.auth-switch { margin-top: 12px; width: 100%; }
+.auth-back { display: inline-block; margin-top: 22px; }
+.history-notice { color: var(--muted); margin: 8px 0; }
+.recent-matches { margin-top: 24px; }
+.recent-matches ol { list-style: none; margin: 8px 0 0; padding: 0; }
+.recent-matches li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.recent-matches time { display: block; color: var(--muted); font-size: .88rem; }

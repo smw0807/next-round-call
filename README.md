@@ -26,11 +26,11 @@
 
 **방 종합 순위**는 이 방의 모든 경기에서 얻은 점수를 합산합니다. 예를 들어 첫 경기에서 A가 3점, B가 0점을 얻고 다음 경기에서 A가 0점, B가 5점을 얻으면 종합 1위는 B(5점), 2위는 A(3점)입니다. 동점이면 공동 순위이고, 두 사람이 공동 1위라면 다음 사람은 3위입니다. 이전 경기 기록에서 각 경기의 목표와 우승자를 다시 확인할 수 있습니다.
 
-## 다음 단계 · 선택 로그인과 내 전적
+## 선택 로그인과 내 전적
 
-현재는 로그인 없이 닉네임으로 플레이하고 방 안에서 점수와 순위를 확인할 수 있습니다. 다음 단계에서는 게스트 플레이를 유지하면서 Supabase Auth로 로그인한 사람이 완료한 경기를 Postgres에 저장합니다. 같은 계정으로 다시 로그인하면 어떤 게임을 했는지, 게임별로 몇 승·몇 패인지 확인할 수 있도록 할 예정입니다. [선택 로그인과 내 게임 전적 명세](docs/supabase-auth-history.md)
+닉네임만으로 바로 플레이할 수 있습니다. 전적을 보관하려면 상단 **로그인**에서 이메일과 비밀번호로 가입·로그인하거나 **Google로 로그인**을 선택하세요. 이메일 확인을 사용하는 프로젝트에서는 가입한 브라우저로 확인 메일의 링크를 열면 로그인한 상태로 돌아옵니다.
 
-다음 미니게임도 추가할 예정입니다. 로그인 제공 방식, 팀전, 카카오톡 공유 버튼은 후속 작업에서 결정합니다.
+**내 전적**에는 게임별 전체 경기 수·승·패와 최근 30경기의 종료 시각, 결과, 점수가 표시됩니다. 목표 3점인 라이어 경기에서 B가 단독으로 3점에 도달하면 로그인 참가자 B는 1승, 함께 플레이한 로그인 참가자 A는 1패입니다. 관전·중단만 한 사람에게는 패배가 쌓이지 않습니다. [전적 집계와 계정 귀속 기준](docs/supabase-auth-history.md)
 
 ## 저장소 구조
 
@@ -40,7 +40,16 @@ apps/
   api/  NestJS API 서버
 ```
 
-Next.js는 화면과 초대 링크를 제공하고 NestJS가 방·참가자·게스트 세션을 관리합니다. 대기실은 약 2초마다 참가자 목록과 방 순위를 갱신합니다. 로컬 검증용 인메모리 저장이므로 API를 재시작하면 방, 경기 기록과 종합 점수가 함께 사라집니다.
+Next.js는 화면과 초대 링크를 제공하고 NestJS가 방·참가자·게스트 세션을 관리합니다. 대기실은 약 2초마다 참가자 목록과 방 순위를 갱신합니다. API를 재시작하면 진행 중인 방과 방 안의 종합 순위는 사라집니다. Supabase Postgres에 저장된 개인 전적은 다시 로그인하면 확인할 수 있습니다.
+
+## Supabase 프로젝트 연결
+
+1. 프로젝트의 SQL Editor에서 [개인 전적 마이그레이션](supabase/migrations/20261211000100_account_match_results.sql)을 한 번 실행합니다. Supabase CLI로 마이그레이션을 관리하는 환경에서는 같은 파일을 해당 프로젝트에 적용합니다.
+2. [웹 환경 예시](apps/web/.env.example)를 기준으로 `apps/web/.env.local`에 URL과 공개 키를 설정합니다. [API 환경 예시](apps/api/.env.example)를 기준으로 `apps/api/.env`에 같은 URL·공개 키와 서버 전용 `SUPABASE_SECRET_KEY`를 설정합니다. 서버 키는 Dashboard의 API Keys에서 확인합니다. 웹의 공개 환경변수를 변경하면 웹을 다시 빌드하고, API 설정을 변경하면 API를 재시작합니다.
+3. Authentication의 Email 공급자와 가입 허용 여부를 설정합니다. URL Configuration의 Site URL은 실제 웹 주소로, Redirect URLs에는 웹의 `/auth/callback` 주소를 등록합니다. 로컬 개발 예시는 `http://127.0.0.1:3000/auth/callback`입니다. 실제 사용하는 호스트와 포트를 맞춥니다.
+4. Google Cloud에서 웹 애플리케이션용 OAuth 클라이언트를 만들고 승인된 리디렉션 URI에 Supabase Dashboard가 표시하는 `https://<project-ref>.supabase.co/auth/v1/callback`을 등록합니다. Supabase의 Google 공급자에 그 클라이언트 ID와 Secret을 입력하고 활성화합니다. [Supabase Google 로그인 가이드](https://supabase.com/docs/guides/auth/social-sign-in/auth-google)
+
+NestJS는 정산한 계정별 결과를 먼저 API의 SQLite 대기열에 보관한 뒤 Postgres에 한 경기 단위로 전송합니다. 연결이 끊기면 재시도하며, API 재시작 시에도 같은 파일에서 전송을 이어갑니다. 기본 파일은 `apps/api/.data/history-outbox.sqlite`입니다. API 실행 위치나 컨테이너가 달라지는 환경에서는 `HISTORY_OUTBOX_PATH`를 프로젝트별 영구 볼륨의 절대 경로로 설정하세요.
 
 ## 로컬 실행
 
@@ -56,6 +65,8 @@ pnpm dev
 - 한 앱만 실행: `pnpm dev:web` 또는 `pnpm dev:api`
 - 검증: `pnpm typecheck` 및 `pnpm build`
 - 방 API 통합 테스트: `pnpm --filter @next-round-call/api test`
+
+Docker에서 로컬 Auth와 Postgres를 검증하려면 저장소 루트에서 `npx supabase start`를 실행합니다. 로컬 인스턴스에 마이그레이션이 적용되면 해당 인스턴스의 `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY`를 셸 환경에 설정하고 `pnpm --filter @next-round-call/api test:supabase`를 실행하세요. 이 테스트는 루프백 주소의 임시 계정 두 개로 본인 전적 조회, 쓰기 권한과 재시작 복구를 확인합니다. 로컬 가입 확인 메일은 Mailpit에서 열 수 있습니다.
 
 같은 컴퓨터에서 확인할 때는 방을 만든 뒤 초대 링크를 시크릿 창이나 다른 브라우저 프로필에서 여세요. 같은 프로필에서 새로고침하면 기존 닉네임으로 돌아옵니다.
 

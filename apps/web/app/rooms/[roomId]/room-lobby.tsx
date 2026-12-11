@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { NicknameForm } from "../../nickname-form";
+import { useAccount } from "../../auth/account-provider";
 import { enterRoom, RoomApiError, type Room } from "../../room-api";
 import { GamePicker } from "./game-picker";
 import { gameOptions } from "./game-options";
@@ -62,6 +63,12 @@ const InviteLink = ({ roomId }: { roomId: string }) => {
 
 // 방을 열거나 재접속할 때 API에서 이 세션이 볼 수 있는 상태를 다시 읽는다.
 export const RoomLobby = ({ roomId }: { roomId: string }) => {
+  const accountId = useAccount()?.id;
+  return <LobbyForAccount key={accountId ?? "guest"} roomId={roomId} signedIn={Boolean(accountId)} />;
+};
+
+// 계정 전환 시 이전 화면의 개인 기록 안내와 진행 중인 접속 요청을 함께 정리한다.
+const LobbyForAccount = ({ roomId, signedIn }: { roomId: string; signedIn: boolean }) => {
   const [view, setView] = useState<LobbyView>({ kind: "loading" });
   const [syncError, setSyncError] = useState("");
   const readingRoom = view.kind !== "invited" && view.kind !== "missing";
@@ -153,6 +160,7 @@ export const RoomLobby = ({ roomId }: { roomId: string }) => {
   return (
     <main className="panel">
       <h1 aria-live="polite">{finished ? "최종 결과" : waiting ? "대기실" : room.matchGameId ? gameOptions[room.matchGameId].title : "게임 선택"}</h1>
+      {signedIn && room.historyNotice && <p className="history-notice" role="status">{room.historyNotice}</p>}
       {(!waiting || !isHost) && <p className="room-target">{room.matchNumber}번째 경기 · 목표 점수 <strong>{room.targetScore}점</strong></p>}
       {waiting && <>
         <p className="intro">{isHost ? "초대 링크를 친구에게 보내 함께 모이세요." : "방장이 게임을 시작하기를 기다리고 있어요."}</p>

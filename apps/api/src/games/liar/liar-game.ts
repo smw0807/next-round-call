@@ -40,7 +40,7 @@ export class LiarGame {
   private readonly word: string;
   private readonly clues: Clue[] = [];
   private readonly votes = new Map<string, string>();
-  private result: Result | null = null;
+  private outcome: { result: Result; finishedAt: string } | null = null;
 
   // 역할과 제시어는 서버가 정하고 라운드가 끝날 때까지 바꾸지 않는다.
   constructor(private readonly players: Player[]) {
@@ -52,19 +52,20 @@ export class LiarGame {
 
   // 제출 기록으로 현재 단계를 결정해 마지막 제출과 단계 전환이 어긋나지 않게 한다.
   get stage(): "clues" | "vote" | "guess" | "result" {
-    if (this.result) return "result";
+    if (this.outcome) return "result";
     if (this.clues.length < this.players.length) return "clues";
     if (this.votes.size < this.players.length) return "vote";
     return "guess";
   }
 
   // 승패가 확정되면 시작 시 고정한 명단에서 득점자를 정하고 지난 판의 공개 결과를 만든다.
-  get completedRound(): { result: CompletedLiarRound; pointsByParticipantId: ReadonlyMap<string, number> } | null {
-    if (!this.result) return null;
+  get completedRound(): { result: CompletedLiarRound; finishedAt: string; pointsByParticipantId: ReadonlyMap<string, number> } | null {
+    if (!this.outcome) return null;
+    const { result, finishedAt } = this.outcome;
     const liarNumber = this.players.indexOf(this.liar) + 1;
-    const winners = this.result.winner === "liar" ? [this.liar] : this.players.filter((player) => player.id !== this.liar.id);
+    const winners = result.winner === "liar" ? [this.liar] : this.players.filter((player) => player.id !== this.liar.id);
     return {
-      result: { ...this.result, roundId: this.roundId, liarNickname: this.liar.nickname, liarNumber },
+      result: { ...result, roundId: this.roundId, liarNickname: this.liar.nickname, liarNumber }, finishedAt,
       pointsByParticipantId: new Map(winners.map((player) => [player.id, 1])),
     };
   }
@@ -84,7 +85,7 @@ export class LiarGame {
       turnId: this.players[this.clues.length]?.id ?? null,
       votesCast: this.votes.size,
       myVote: this.votes.get(viewerId) ?? null,
-      result: this.result,
+      result: this.outcome?.result ?? null,
     };
   }
 
@@ -149,12 +150,9 @@ export class LiarGame {
 
   // 결과에 승리한 팀과 이유, 이제 공개할 역할과 제시어를 기록한다.
   private finish(reason: Result["reason"], guess: string | null = null) {
-    this.result = {
-      winner: reason === "wrongGuess" ? "citizens" : "liar",
-      reason,
-      liarId: this.liar.id,
-      word: this.word,
-      guess,
+    this.outcome = {
+      finishedAt: new Date().toISOString(),
+      result: { winner: reason === "wrongGuess" ? "citizens" : "liar", reason, liarId: this.liar.id, word: this.word, guess },
     };
   }
 }
