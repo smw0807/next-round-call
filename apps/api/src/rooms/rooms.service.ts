@@ -1,16 +1,23 @@
 import { randomUUID } from "node:crypto";
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+import { AccountHistoryService } from "../account-history/account-history.service.js";
 import { LiarGame, type CompletedLiarRound } from "../games/liar/liar-game.js";
+import { MatchAccounts } from "./match-accounts.js";
 import { applyRoundPoints, rankMembers } from "./room-scoring.js";
 
 type Participant = { id: string; nickname: string; isHost: boolean };
 type Connection = { closed: boolean; expiresAt: number };
+type Account = Awaited<ReturnType<AccountHistoryService["identify"]>>;
 type Membership = {
   participant: Participant;
   totalScore: number;
   matchScore: number;
   joiningUntil: number;
   connections: Map<string, Connection>;
+  account: Account;
+  accountRequestNumber: number;
+  checkingAccount?: Promise<Account>;
+  accountUnavailable?: boolean;
 };
 type CompletedMatch = {
   matchNumber: number;
@@ -31,6 +38,8 @@ type Room = {
   game: LiarGame | null;
   gameRevision: number;
   previousResult: CompletedLiarRound | null;
+  roundAccounts: Map<string, string | null>;
+  matchAccounts: MatchAccounts;
 };
 
 const presenceTimeoutMs = 15_000;
@@ -46,6 +55,8 @@ const createMembership = (nickname: string, isHost: boolean): Membership => ({
   matchScore: 0,
   joiningUntil: Date.now() + presenceTimeoutMs,
   connections: new Map(),
+  account: null,
+  accountRequestNumber: 0,
 });
 
 /**
@@ -124,38 +135,64 @@ const requireCurrentRevision = (current: number, expected: unknown) => {
 @Injectable()
 export class RoomsService {
   private readonly rooms = new Map<string, Room>();
+  private accountRequestNumber = 0;
+
+  constructor(private readonly history: AccountHistoryService) {}
 
   // 방과 첫 참가자를 함께 등록하고 방장 권한은 서버에서 부여한다.
-  create(session: string, input: unknown) {
+  async create(session: string, input: unknown, authorization?: string) {
     const nickname = parseNickname(input);
     const host = createMembership(nickname, true);
     const room: Room = {
       id: randomUUID(), phase: "waiting", participantsBySession: new Map([[session, host]]),
       matchNumber: 1, matchGameId: null, matchHistory: [],
       targetScore: 3, finalWinnerIds: [], game: null, gameRevision: 0, previousResult: null,
+      roundAccounts: new Map(), matchAccounts: new MatchAccounts(),
     };
+    const account = await this.updateAccount(host, authorization);
     this.rooms.set(room.id, room);
-    return this.snapshot(room, host);
+    return this.snapshot(room, host, account);
   }
 
   // 같은 세션의 입장은 첫 성공 시 정해진 참가자와 닉네임을 유지한다.
-  join(id: string, session: string, input: unknown) {
+  async join(id: string, session: string, input: unknown, authorization?: string) {
     const room = this.findRoom(id);
     const nickname = parseNickname(input);
-    let member = room.participantsBySession.get(session);
-    if (!member) {
-      member = createMembership(nickname, false);
-      room.participantsBySession.set(session, member);
-    } else if (!isPresent(member, Date.now())) {
-      member.joiningUntil = Date.now() + presenceTimeoutMs;
+    this.retrySettlement(room);
+    const existing = room.participantsBySession.get(session);
+    if (existing) {
+      const account = await this.updateAccount(existing, authorization);
+      if (!isPresent(existing, Date.now())) existing.joiningUntil = Date.now() + presenceTimeoutMs;
+      return this.snapshot(room, existing, account);
     }
-    return this.snapshot(room, member);
+
+    const requestNumber = ++this.accountRequestNumber;
+    const account = authorization ? await this.history.identify(authorization) : null;
+    // 기다리는 동안 다른 탭이 먼저 입장했으면 닉네임·자리는 유지하고 더 최근의 계정 확인만 반영한다.
+    const joined = room.participantsBySession.get(session);
+    if (joined) {
+      if (requestNumber > joined.accountRequestNumber) {
+        joined.accountRequestNumber = requestNumber;
+        joined.account = account;
+        joined.accountUnavailable = false;
+        joined.checkingAccount = undefined;
+      }
+      return this.snapshot(room, joined, account);
+    }
+    this.retrySettlement(room);
+    const member = createMembership(nickname, false);
+    member.account = account;
+    member.accountRequestNumber = requestNumber;
+    room.participantsBySession.set(session, member);
+    return this.snapshot(room, member, account);
   }
 
   // 방에 입장한 세션인지 확인한 뒤 현재 목록을 반환한다.
-  read(id: string, session?: string) {
+  async read(id: string, session?: string, authorization?: string) {
     const room = this.findRoom(id);
-    return this.snapshot(room, this.requireMember(room, session));
+    const viewer = this.requireMember(room, session);
+    const account = authorization ? await this.history.identify(authorization) : null;
+    return this.snapshot(room, viewer, account);
   }
 
   // 목표 점수는 방장이 게임 시작 전에만 바꿀 수 있다.
@@ -175,40 +212,44 @@ export class RoomsService {
   }
 
   // 방장이 이미 시작한 방에 요청을 재시도하면 종료 여부를 포함한 현재 상태를 반환한다.
-  start(id: string, session?: string, expectedRevision?: unknown) {
+  async start(id: string, session?: string, expectedRevision?: unknown, authorization?: string) {
     const room = this.findRoom(id);
     const viewer = this.requireMember(room, session);
     if (!viewer.participant.isHost) throw new ForbiddenException("방장만 게임을 시작할 수 있습니다.");
+    const account = await this.updateAccount(viewer, authorization);
     if (room.phase === "waiting") {
       if (expectedRevision !== undefined) requireCurrentRevision(room.gameRevision, expectedRevision);
       room.phase = "playing";
     }
-    return this.snapshot(room, viewer);
+    return this.snapshot(room, viewer, account);
   }
 
   // 방장이 확인한 상태가 아직 유효할 때 현재 접속 중인 참가자들로 새 판을 연다.
-  selectGame(id: string, session: string | undefined, input: unknown) {
+  async selectGame(id: string, session: string | undefined, input: unknown, authorization?: string) {
     const room = this.findRoom(id);
     const viewer = this.requireMember(room, session);
     if (!viewer.participant.isHost) throw new ForbiddenException("방장만 게임을 선택할 수 있어요.");
+    const account = await this.waitForRoundAccounts(room, viewer, authorization);
     if (room.phase !== "playing" || (room.game && room.game.stage !== "result")) {
       throw new ConflictException("현재 방 상태에서는 새 판을 시작할 수 없어요.");
     }
-    const game = this.prepareRound(room, viewer, input);
+    const { game, accounts } = this.prepareRound(room, viewer, input);
     room.game = game;
+    room.roundAccounts = accounts;
     room.matchGameId = game.kind;
     room.gameRevision++;
-    return this.snapshot(room, viewer);
+    return this.snapshot(room, viewer, account);
   }
 
   // 종료 상태에서 새 경기의 첫 판을 준비할 수 있을 때만 이번 경기 점수와 목표를 바꾼다.
-  startMatch(id: string, session: string | undefined, input: unknown) {
+  async startMatch(id: string, session: string | undefined, input: unknown, authorization?: string) {
     const room = this.findRoom(id);
     const viewer = this.requireMember(room, session);
     if (!viewer.participant.isHost) throw new ForbiddenException("방장만 새 게임을 시작할 수 있어요.");
+    const account = await this.waitForRoundAccounts(room, viewer, authorization);
     if (room.phase !== "finished") throw new ConflictException("이번 경기가 끝난 뒤 새 게임을 시작할 수 있어요.");
     const targetScore = parseTargetScore(isGameInput(input) ? input.targetScore : undefined);
-    const game = this.prepareRound(room, viewer, input);
+    const { game, accounts } = this.prepareRound(room, viewer, input);
 
     for (const member of room.participantsBySession.values()) member.matchScore = 0;
     room.phase = "playing";
@@ -217,8 +258,10 @@ export class RoomsService {
     room.targetScore = targetScore;
     room.finalWinnerIds = [];
     room.game = game;
+    room.roundAccounts = accounts;
+    room.matchAccounts = new MatchAccounts();
     room.gameRevision++;
-    return this.snapshot(room, viewer);
+    return this.snapshot(room, viewer, account);
   }
 
   // 방의 세션으로 제출자를 식별하고 이전 판에서 재시도한 요청을 거절한다.
@@ -235,14 +278,14 @@ export class RoomsService {
       room.game = null;
     } else {
       game.act(viewer.participant.id, input);
-      this.settleRound(room, game);
     }
     room.gameRevision++;
+    if (room.game) this.settleRound(room, room.game);
     return this.snapshot(room, viewer);
   }
 
   // 현재 문서의 접속만 갱신하고 최근에 닫힌 문서의 지연 요청은 무시한다.
-  heartbeat(id: string, session: string | undefined, input: unknown) {
+  async heartbeat(id: string, session: string | undefined, input: unknown, authorization?: string) {
     const room = this.findRoom(id);
     const viewer = this.requireMember(room, session);
     const connectionId = parseConnectionId(input);
@@ -251,6 +294,8 @@ export class RoomsService {
     viewer.joiningUntil = 0;
     if (!connection?.closed || connection.expiresAt <= now) {
       viewer.connections.set(connectionId, { closed: false, expiresAt: now + presenceTimeoutMs });
+      const account = await this.updateAccount(viewer, authorization);
+      return this.snapshot(room, viewer, account);
     }
     return this.snapshot(room, viewer);
   }
@@ -267,6 +312,7 @@ export class RoomsService {
   private requireMember(room: Room, session?: string) {
     const member = session ? room.participantsBySession.get(session) : undefined;
     if (!member) throw new ForbiddenException("방에 입장해야 참가자를 볼 수 있습니다.");
+    this.retrySettlement(room);
     return member;
   }
 
@@ -278,11 +324,41 @@ export class RoomsService {
   }
 
   // 같은 시점의 탭 접속 기한을 기준으로 참가자를 한 번씩 집계한다.
-  private presentParticipants(room: Room) {
+  private presentMembers(room: Room) {
     const now = Date.now();
     return [...room.participantsBySession.values()]
-      .filter((member) => isPresent(member, now))
-      .map((member) => member.participant);
+      .filter((member) => isPresent(member, now));
+  }
+
+  // 로그아웃 이후 늦게 도착한 검증 결과가 이전 계정을 복원하지 않게 한다.
+  private updateAccount(member: Membership, authorization?: string) {
+    member.accountRequestNumber = ++this.accountRequestNumber;
+    member.account = null;
+    member.checkingAccount = undefined;
+    member.accountUnavailable = false;
+    if (!authorization) return null;
+    const lookup = this.history.identify(authorization)
+      .then(account => {
+        if (member.checkingAccount === lookup) member.account = account;
+        return account;
+      })
+      .catch(error => {
+        if (member.checkingAccount === lookup) member.accountUnavailable = true;
+        throw error;
+      })
+      .finally(() => {
+        if (member.checkingAccount === lookup) member.checkingAccount = undefined;
+      });
+    member.checkingAccount = lookup;
+    return lookup;
+  }
+
+  // 판 시작 직전에 접속해 계정 확인 중인 사람의 전적까지 같은 시점에 고정한다.
+  private async waitForRoundAccounts(room: Room, viewer: Membership, authorization?: string) {
+    const hostUpdate = this.updateAccount(viewer, authorization);
+    const [account] = await Promise.all([hostUpdate, ...this.presentMembers(room).map(member => member.checkingAccount)]);
+    this.retrySettlement(room);
+    return account;
   }
 
   // 첫 판과 후속 판의 입력·접속 조건을 공통으로 검사하고 공개 가능한 참가자 정보만 게임에 전달한다.
@@ -294,38 +370,71 @@ export class RoomsService {
     if (room.phase === "playing" && room.matchGameId !== null && room.matchGameId !== input.gameId) {
       throw new ConflictException("이번 경기에서 선택한 게임으로 다음 판을 시작해 주세요.");
     }
-    const players = this.presentParticipants(room).map(({ id, nickname }) => ({ id, nickname }));
+    const members = this.presentMembers(room);
+    const players = members.map(({ participant: { id, nickname } }) => ({ id, nickname }));
     if (players.length < 3 || !players.some((player) => player.id === viewer.participant.id)) {
       throw new ConflictException("방장을 포함해 3명 이상 접속해야 라이어 게임을 시작할 수 있어요.");
     }
-    return new LiarGame(players);
+    if (members.some(member => member.checkingAccount || member.accountUnavailable)) {
+      throw new ConflictException("참가자의 로그인 상태를 확인하고 있어요. 잠시 후 다시 시작해 주세요.");
+    }
+    const now = Date.now();
+    const accounts = new Map(members.map(({ participant, account }) =>
+      [participant.id, account && account.expiresAt > now ? account.userId : null]));
+    return { game: new LiarGame(players), accounts };
+  }
+
+  // 로컬 저장이 실패했던 마지막 행동은 점수와 우승을 공개하기 전에 다시 정산한다.
+  private retrySettlement(room: Room) {
+    if (room.game?.stage === "result" && room.previousResult?.roundId !== room.game.roundId) {
+      this.settleRound(room, room.game);
+    }
   }
 
   // 마지막으로 정산한 판의 ID와 점수를 함께 갱신해 재시도에도 같은 결과를 유지한다.
   private settleRound(room: Room, game: LiarGame) {
     const completed = game.completedRound;
     if (!completed || room.previousResult?.roundId === completed.result.roundId) return;
-    const finalWinnerIds = applyRoundPoints(room.participantsBySession.values(), completed.pointsByParticipantId, room.targetScore);
+    const members = [...room.participantsBySession.values()];
+    const scores = members.map(({ participant, matchScore, totalScore }) => ({ participant, matchScore, totalScore }));
+    const finalWinnerIds = applyRoundPoints(scores, completed.pointsByParticipantId, room.targetScore);
+    room.matchAccounts.includeCompletedRound(room.roundAccounts);
     if (finalWinnerIds.length > 0) {
-      room.finalWinnerIds = finalWinnerIds;
-      room.phase = "finished";
       const finishedMatch: CompletedMatch = {
         matchNumber: room.matchNumber, gameId: game.kind, targetScore: room.targetScore,
-        winnerIds: finalWinnerIds, leaderboard: rankMembers(room.participantsBySession.values(), "matchScore"),
+        winnerIds: finalWinnerIds, leaderboard: rankMembers(scores, "matchScore"),
       };
+      const rows = room.matchAccounts.results(
+        { roomId: room.id, matchNumber: room.matchNumber, gameId: game.kind, finishedAt: completed.finishedAt },
+        finishedMatch.leaderboard, finalWinnerIds,
+      );
+      if (rows.length) this.history.enqueue(rows);
+      room.finalWinnerIds = finalWinnerIds;
+      room.phase = "finished";
       room.matchHistory = [...room.matchHistory, finishedMatch];
+    }
+    for (const [index, member] of members.entries()) {
+      member.matchScore = scores[index].matchScore;
+      member.totalScore = scores[index].totalScore;
     }
     room.previousResult = completed.result;
   }
 
   // 응답은 요청자의 세션에 맞춰 구성하고 라운드 내부의 전체 역할·투표 정보는 보관한다.
-  private snapshot(room: Room, viewer: Membership) {
+  private snapshot(room: Room, viewer: Membership, account?: Account) {
+    this.retrySettlement(room);
     const viewerId = viewer.participant.id;
+    const matchLeaderboard = rankMembers(room.participantsBySession.values(), "matchScore");
+    const historyNotice = account && account.expiresAt > Date.now()
+      ? room.matchAccounts.notice(viewerId, account.userId, matchLeaderboard,
+        room.phase === "finished" && this.history.pending(room.id, room.matchNumber))
+      : null;
     return {
-      roomId: room.id, phase: room.phase, viewerId, participants: this.presentParticipants(room),
+      roomId: room.id, phase: room.phase, viewerId, historyNotice,
+      participants: this.presentMembers(room).map(member => member.participant),
       targetScore: room.targetScore, finalWinnerIds: room.finalWinnerIds,
       matchNumber: room.matchNumber, matchGameId: room.matchGameId, matchHistory: room.matchHistory,
-      matchLeaderboard: rankMembers(room.participantsBySession.values(), "matchScore"),
+      matchLeaderboard,
       leaderboard: rankMembers(room.participantsBySession.values(), "totalScore"),
       gameRevision: room.gameRevision, game: room.game?.snapshot(viewerId) ?? null, previousResult: room.previousResult,
     };

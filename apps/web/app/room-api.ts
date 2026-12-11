@@ -1,4 +1,5 @@
 import { withGuestSessionLock } from "./guest-session-lock";
+import { getAuthClient } from "./auth/client";
 
 export type Participant = { id: string; nickname: string; isHost: boolean };
 export type GameId = "liar";
@@ -47,6 +48,7 @@ export type Room = {
   gameRevision: number;
   game: LiarGame | null;
   previousResult: PreviousResult | null;
+  historyNotice: string | null;
 };
 
 export class RoomApiError extends Error {
@@ -211,7 +213,10 @@ const request = async (path: string, options: RequestInit) => {
  * @example await requestRoom("/api/rooms/" + roomId, { signal })
  */
 export const requestRoom = async (path: string, options: RequestInit): Promise<Room> => {
-  const body = await request(path, options);
+  const headers = new Headers(options.headers);
+  const auth = await getAuthClient()?.auth.getSession();
+  if (auth?.data.session) headers.set("Authorization", `Bearer ${auth.data.session.access_token}`);
+  const body = await request(path, { ...options, headers });
   if (!isRecord(body) || typeof body.roomId !== "string" || typeof body.viewerId !== "string" ||
       (body.phase !== "waiting" && body.phase !== "playing" && body.phase !== "finished") ||
       !isPositiveInteger(body.targetScore) || !isPositiveInteger(body.matchNumber) ||
@@ -222,6 +227,7 @@ export const requestRoom = async (path: string, options: RequestInit): Promise<R
       !Array.isArray(body.matchHistory) || !body.matchHistory.every(isMatchResult) ||
       typeof body.gameRevision !== "number" || !Number.isSafeInteger(body.gameRevision) || body.gameRevision < 0 ||
       (body.game !== null && !isLiarGame(body.game)) ||
+      (body.historyNotice != null && typeof body.historyNotice !== "string") ||
       (body.previousResult !== null && !isPreviousResult(body.previousResult))) {
     throw new Error("방 정보를 읽을 수 없어요. 잠시 후 다시 시도해 주세요.");
   }
@@ -232,6 +238,7 @@ export const requestRoom = async (path: string, options: RequestInit): Promise<R
     matchLeaderboard: body.matchLeaderboard, matchHistory: body.matchHistory,
     participants: body.participants, leaderboard: body.leaderboard, gameRevision: body.gameRevision, game: body.game,
     previousResult: body.previousResult,
+    historyNotice: body.historyNotice ?? null,
   };
 };
 

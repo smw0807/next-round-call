@@ -19,8 +19,12 @@ export class RoomsController {
   // 현재 게스트가 방장인 방을 만든다.
   @Post()
   @Header("Cache-Control", "private, no-store")
-  create(@Headers("cookie") cookies: string | undefined, @Body("nickname") nickname: unknown) {
-    return this.rooms.create(this.sessions.require(cookies), nickname);
+  create(
+    @Headers("cookie") cookies: string | undefined,
+    @Headers("authorization") authorization: string | undefined,
+    @Body("nickname") nickname: unknown,
+  ) {
+    return this.rooms.create(this.sessions.require(cookies), nickname, authorization);
   }
 
   // 초대받은 게스트를 기존 세션으로 입장시킨다.
@@ -30,16 +34,21 @@ export class RoomsController {
   join(
     @Param("roomId") roomId: string,
     @Headers("cookie") cookies: string | undefined,
+    @Headers("authorization") authorization: string | undefined,
     @Body("nickname") nickname: unknown,
   ) {
-    return this.rooms.join(roomId, this.sessions.require(cookies), nickname);
+    return this.rooms.join(roomId, this.sessions.require(cookies), nickname, authorization);
   }
 
   // 참가자 본인의 세션 쿠키로 방 상태를 조회한다.
   @Get(":roomId")
   @Header("Cache-Control", "private, no-store")
-  read(@Param("roomId") roomId: string, @Headers("cookie") cookies: string | undefined) {
-    return this.rooms.read(roomId, this.sessions.find(cookies));
+  read(
+    @Param("roomId") roomId: string,
+    @Headers("cookie") cookies: string | undefined,
+    @Headers("authorization") authorization: string | undefined,
+  ) {
+    return this.rooms.read(roomId, this.sessions.find(cookies), authorization);
   }
 
   // 방장이 대기실에서 정한 목표 점수를 저장한다.
@@ -63,11 +72,12 @@ export class RoomsController {
   start(
     @Param("roomId") roomId: string,
     @Headers("cookie") cookies: string | undefined,
+    @Headers("authorization") authorization: string | undefined,
     @Headers("content-type") contentType: string | undefined,
     @Body("expectedRevision") expectedRevision: unknown,
   ) {
     requireJson(contentType);
-    return this.rooms.start(roomId, this.sessions.find(cookies), expectedRevision);
+    return this.rooms.start(roomId, this.sessions.find(cookies), expectedRevision, authorization);
   }
 
   // 방장이 고른 미니게임을 새 판으로 시작한다.
@@ -77,11 +87,12 @@ export class RoomsController {
   selectGame(
     @Param("roomId") roomId: string,
     @Headers("cookie") cookies: string | undefined,
+    @Headers("authorization") authorization: string | undefined,
     @Headers("content-type") contentType: string | undefined,
     @Body() input: unknown,
   ) {
     requireJson(contentType);
-    return this.rooms.selectGame(roomId, this.sessions.find(cookies), input);
+    return this.rooms.selectGame(roomId, this.sessions.find(cookies), input, authorization);
   }
 
   // 방장이 종료된 경기의 결과를 보존한 채 같은 방에서 새 경기를 시작한다.
@@ -91,11 +102,12 @@ export class RoomsController {
   startMatch(
     @Param("roomId") roomId: string,
     @Headers("cookie") cookies: string | undefined,
+    @Headers("authorization") authorization: string | undefined,
     @Headers("content-type") contentType: string | undefined,
     @Body() input: unknown,
   ) {
     requireJson(contentType);
-    return this.rooms.startMatch(roomId, this.sessions.find(cookies), input);
+    return this.rooms.startMatch(roomId, this.sessions.find(cookies), input, authorization);
   }
 
   // 이 세션의 참가자가 현재 판에서 할 수 있는 행동만 처리한다.
@@ -120,9 +132,10 @@ export class RoomsController {
   heartbeat(
     @Param("roomId") roomId: string,
     @Headers("cookie") cookies: string | undefined,
+    @Headers("authorization") authorization: string | undefined,
     @Body("connectionId") connectionId: unknown,
   ) {
-    return this.rooms.heartbeat(roomId, this.sessions.find(cookies), connectionId);
+    return this.rooms.heartbeat(roomId, this.sessions.find(cookies), connectionId, authorization);
   }
 
   // 종료 알림을 보낸 문서의 접속만 해제한다.
