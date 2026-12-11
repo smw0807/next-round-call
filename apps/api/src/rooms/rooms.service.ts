@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import { AccountHistoryService } from "../account-history/account-history.service.js";
 import { LiarGame, type CompletedLiarRound } from "../games/liar/liar-game.js";
+import { LiarWordPool } from "../games/liar/liar-word-pool.js";
 import { MatchAccounts } from "./match-accounts.js";
 import { applyRoundPoints, rankMembers } from "./room-scoring.js";
 
@@ -36,6 +37,7 @@ type Room = {
   finalWinnerIds: string[];
   participantsBySession: Map<string, Membership>;
   game: LiarGame | null;
+  liarWordPool: LiarWordPool;
   gameRevision: number;
   previousResult: CompletedLiarRound | null;
   roundAccounts: Map<string, string | null>;
@@ -147,7 +149,7 @@ export class RoomsService {
       id: randomUUID(), phase: "waiting", participantsBySession: new Map([[session, host]]),
       matchNumber: 1, matchGameId: null, matchHistory: [],
       targetScore: 3, finalWinnerIds: [], game: null, gameRevision: 0, previousResult: null,
-      roundAccounts: new Map(), matchAccounts: new MatchAccounts(),
+      liarWordPool: new LiarWordPool(), roundAccounts: new Map(), matchAccounts: new MatchAccounts(),
     };
     const account = await this.updateAccount(host, authorization);
     this.rooms.set(room.id, room);
@@ -381,7 +383,7 @@ export class RoomsService {
     const now = Date.now();
     const accounts = new Map(members.map(({ participant, account }) =>
       [participant.id, account && account.expiresAt > now ? account.userId : null]));
-    return { game: new LiarGame(players), accounts };
+    return { game: new LiarGame(players, room.liarWordPool.draw()), accounts };
   }
 
   // 로컬 저장이 실패했던 마지막 행동은 점수와 우승을 공개하기 전에 다시 정산한다.

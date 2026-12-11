@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { wordGroups } from "../dist/games/liar/word-groups.js";
 import { createRoom, request, startGuest } from "./room-client.mjs";
 
 // 독립 세션 세 개로 같은 방에 입장한다.
@@ -301,6 +302,79 @@ const finishFor = async ({ players, act }, winnerId) => {
   }
   return last.json();
 };
+
+const catalog = wordGroups.flatMap(({ category, words }) => words.map(word => ({ category, word })));
+const categoryByWord = new Map(catalog.map(({ category, word }) => [word, category]));
+
+test("제시어 목록은 120개 이상이며 게임에서 같은 정답으로 취급하는 단어가 겹치지 않는다", () => {
+  assert.ok(catalog.length >= 120);
+  const answers = catalog.map(({ word }) => word.normalize("NFC").replace(/\s/gu, ""));
+  assert.equal(new Set(answers).size, catalog.length);
+});
+
+// 시민에게 보인 제시어가 실제 목록에 있으며 올바른 카테고리에 속하는지 확인한다.
+const civilianWord = ({ players, game }) => {
+  const { word } = players.find(player => player.role === "civilian");
+  assert.equal(categoryByWord.get(word), game.category);
+  return word;
+};
+
+// 이미 제시어를 본 판을 중단하고 다음 판을 연다.
+const cancelAndStartNext = async (room, round) => {
+  const canceled = await round.act(room.host, { type: "cancel" });
+  assert.equal(canceled.status, 200);
+  return selectRound(room, (await canceled.json()).gameRevision);
+};
+
+test("방마다 제시어를 독립적으로 소진하고 중단·재경기를 거쳐도 전체 목록을 한 번씩 사용한다", async t => {
+  // 수백 판을 진행하는 동안에도 두 방의 참가자가 계속 접속 중인 상황을 유지한다.
+  const joinedAt = Date.now();
+  t.mock.method(Date, "now", () => joinedAt);
+  const room = await gatherPlayers();
+  const target = await request(room.path + "/target-score", room.host, { targetScore: 1, expectedRevision: 0 });
+  assert.equal(target.status, 200);
+  const started = await (await request(room.path + "/start", room.host, {})).json();
+  let round = await selectRound(room, started.gameRevision);
+  const unused = new Set(categoryByWord.keys());
+  assert.ok(unused.delete(civilianWord(round)));
+  while (unused.size > 1) {
+    round = await cancelAndStartNext(room, round);
+    assert.ok(unused.delete(civilianWord(round)), "중단 후 같은 주기 안에 단어가 다시 나왔습니다.");
+  }
+  const [lastWord] = unused;
+  const finished = await finishFor(round, round.players[0].id);
+  assert.equal(finished.phase, "finished");
+
+  // 다른 방에서 마지막 후보를 실제로 뽑은 직후 첫 방도 그 단어를 뽑을 수 있어야 한다.
+  const other = await gatherPlayers();
+  const otherStarted = await (await request(other.path + "/start", other.host, {})).json();
+  let otherRound = await selectRound(other, otherStarted.gameRevision);
+  const otherSeen = new Set();
+  while (civilianWord(otherRound) !== lastWord) {
+    const word = civilianWord(otherRound);
+    assert.ok(!otherSeen.has(word), "새 방이 전체 제시어를 사용하기 전에 단어가 겹쳤습니다.");
+    otherSeen.add(word);
+    otherRound = await cancelAndStartNext(other, otherRound);
+  }
+
+  const restart = revision => request(room.path + "/matches", room.host, {
+    gameId: "liar", targetScore: 1, expectedRevision: revision,
+  });
+  assert.equal((await restart(finished.gameRevision - 1)).status, 409);
+  const rematch = await restart(finished.gameRevision);
+  assert.equal(rematch.status, 200);
+  round = await readRound(room, (await rematch.json()).game);
+  assert.equal(civilianWord(round), lastWord, "새 경기나 거절된 시작 요청이 마지막 후보를 바꿨습니다.");
+
+  const secondCycle = new Set();
+  for (let i = 0; i < catalog.length; i++) {
+    round = await cancelAndStartNext(room, round);
+    const word = civilianWord(round);
+    if (i === 0) assert.notEqual(word, lastWord, "새 주기의 첫 제시어가 직전 판과 겹쳤습니다.");
+    secondCycle.add(word);
+  }
+  assert.deepEqual(secondCycle, new Set(categoryByWord.keys()));
+});
 
 test("종료한 경기만 방장이 재시작하고 경기별 우승 기록과 방 종합 점수를 이어간다", async () => {
   const room = await gatherPlayers();

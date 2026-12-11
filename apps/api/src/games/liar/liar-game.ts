@@ -1,6 +1,6 @@
 import { randomInt, randomUUID } from "node:crypto";
 import { BadRequestException, ConflictException, ForbiddenException } from "@nestjs/common";
-import { wordGroups } from "./word-groups.js";
+import type { LiarPrompt } from "./liar-word-pool.js";
 
 type Player = { id: string; nickname: string };
 type Clue = { playerId: string; text: string };
@@ -36,17 +36,12 @@ export class LiarGame {
   readonly kind = "liar";
   readonly roundId = randomUUID();
   private readonly liar: Player;
-  private readonly category: string;
-  private readonly word: string;
   private readonly clues: Clue[] = [];
   private readonly votes = new Map<string, string>();
   private outcome: { result: Result; finishedAt: string } | null = null;
 
   // 역할과 제시어는 서버가 정하고 라운드가 끝날 때까지 바꾸지 않는다.
-  constructor(private readonly players: Player[]) {
-    const group = wordGroups[randomInt(wordGroups.length)];
-    this.category = group.category;
-    this.word = group.words[randomInt(group.words.length)];
+  constructor(private readonly players: Player[], private readonly prompt: LiarPrompt) {
     this.liar = players[randomInt(players.length)];
   }
 
@@ -78,9 +73,9 @@ export class LiarGame {
       roundId: this.roundId,
       stage: this.stage,
       players: this.players,
-      category: this.category,
+      category: this.prompt.category,
       role,
-      word: role === "civilian" ? this.word : null,
+      word: role === "civilian" ? this.prompt.word : null,
       clues: [...this.clues],
       turnId: this.players[this.clues.length]?.id ?? null,
       votesCast: this.votes.size,
@@ -144,7 +139,7 @@ export class LiarGame {
     if (this.liar.id !== playerId) throw new ForbiddenException("라이어만 제시어를 추측할 수 있어요.");
     if (this.stage !== "guess") throw new ConflictException("지금은 제시어를 추측할 수 없어요.");
     const guess = readText(input, 30, "추측");
-    const correct = guess.replace(/\s/gu, "") === this.word.replace(/\s/gu, "");
+    const correct = guess.replace(/\s/gu, "") === this.prompt.word.replace(/\s/gu, "");
     this.finish(correct ? "correctGuess" : "wrongGuess", guess);
   }
 
@@ -152,7 +147,7 @@ export class LiarGame {
   private finish(reason: Result["reason"], guess: string | null = null) {
     this.outcome = {
       finishedAt: new Date().toISOString(),
-      result: { winner: reason === "wrongGuess" ? "citizens" : "liar", reason, liarId: this.liar.id, word: this.word, guess },
+      result: { winner: reason === "wrongGuess" ? "citizens" : "liar", reason, liarId: this.liar.id, word: this.prompt.word, guess },
     };
   }
 }
