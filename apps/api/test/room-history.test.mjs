@@ -252,3 +252,81 @@ test("경기 중 처음 완료한 판의 계정이 나중 판보다 우선하고
   assert.deepEqual(rows.map(({ userId, won, score }) => [userId, won, score]),
     [["user", false, 0], ["other", true, 3], ["else", true, 3]]);
 });
+
+for (const sharedFirst of [false, true]) {
+  test(`OddBid 5회 완료 후 ${sharedFirst ? "공동 1위 둘" : "단독 1위"}에게만 방 점수와 개인 전적을 한 번 반영한다`, async t => {
+    const batches = captureHistory(t);
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const room = await setupRoom(["auction-host", "auction-two", "auction-three"]);
+    const { path, players, host } = room;
+    const initial = await stateOf(send(path, host));
+    const select = { gameId: "oddbid", expectedRevision: initial.gameRevision };
+    assert.equal((await send(path + "/games", players[1], select)).status, 403);
+    const { game } = await stateOf(send(path + "/games", host, select));
+    const actions = path + "/games/" + game.roundId + "/actions";
+    const views = await Promise.all(players.map(player => stateOf(send(path, player))));
+    const missions = views.map(view => view.game.myMission);
+    assert.equal(new Set(missions.map(mission => mission.id)).size, 3);
+    for (const [i, view] of views.entries()) {
+      assert.deepEqual(view.game.standings, []);
+      for (const [j, mission] of missions.entries()) {
+        if (i !== j) assert.ok(!JSON.stringify(view.game).includes(JSON.stringify(mission)));
+      }
+    }
+    const outsider = { cookie: await startGuest(), account: "spectator" };
+    assert.equal((await send(path, outsider)).status, 403);
+    const spectator = await stateOf(send(path + "/join", outsider, { nickname: "관전" }));
+    assert.equal(spectator.game.myMission, null);
+    const bid = { type: "bid", auctionId: game.auctionId, amount: sharedFirst ? 100 : 5 };
+    assert.equal((await send(actions, outsider, bid)).status, 403);
+    // 100코인을 모두 쓰고 목표 수집품도 얻지 못하면 나머지 두 명이 100점 공동 1위가 된다.
+    const bidder = players[missions.findIndex(mission => mission.targetItem !== game.item.id)];
+    const accepted = await stateOf(send(actions, bidder, bid));
+    assert.equal(accepted.game.highestBidderId, bidder.id);
+    assert.deepEqual((await stateOf(send(path, bidder))).game.myMission, missions[players.indexOf(bidder)]);
+    const winners = players.filter(player => sharedFirst ? player !== bidder : player === bidder);
+    now += 4 * (25_000 + 4_000) + 25_000;
+    // 마지막 물건까지 낙찰된 뒤에는 방장이 결과를 확인하고 정산을 취소할 수 없다.
+    const reveal = await room.presence(host);
+    assert.equal(reveal.game.stage, "reveal");
+    assert.equal(reveal.game.lotResults.length, 5);
+    assert.equal(reveal.game.lotResults[0].price, bid.amount);
+    assert.ok(reveal.leaderboard.every(row => row.score === 0));
+    assert.deepEqual(batches, []);
+    assert.equal((await send(actions, host, { type: "cancel" })).status, 409);
+    now += 4_000;
+    const [final, repeated] = await Promise.all(players.slice(0, 2).map(p => stateOf(send(path, p))));
+    assert.equal(final.phase, "finished");
+    assert.deepEqual(new Set(final.finalWinnerIds), new Set(winners.map(p => p.id)));
+    assert.deepEqual(final.matchLeaderboard, repeated.matchLeaderboard);
+    for (const board of [final.matchLeaderboard, final.leaderboard]) {
+      for (const entry of board) assert.equal(entry.score, Number(final.finalWinnerIds.includes(entry.id)));
+    }
+    assert.equal(final.previousResult.kind, "oddbid");
+    assert.deepEqual(final.previousResult.standings, final.game.standings);
+    assert.equal((await send(actions, bidder, bid)).status, 409);
+    assert.equal(batches.length, 1);
+    assert.deepEqual(new Set(batches[0].map(row => row.userId)), new Set(players.map(p => p.account)));
+    for (const row of batches[0]) {
+      assert.equal(row.gameId, "oddbid");
+      assert.equal(row.won, winners.some(p => p.account === row.userId));
+      assert.equal(row.score, Number(row.won));
+    }
+    for (const player of players) await room.presence(player);
+    const rematch = await stateOf(send(path + "/matches", host, {
+      gameId: "liar", targetScore: 1, expectedRevision: final.gameRevision,
+    }));
+    assert.equal(rematch.game.kind, "liar");
+    assert.deepEqual(rematch.previousResult, final.previousResult);
+    assert.deepEqual(rematch.leaderboard, final.leaderboard);
+    assert.ok(rematch.matchLeaderboard.every(row => row.score === 0));
+    const vote = await lastVoteOf(room, rematch.game);
+    const nextFinal = await stateOf(vote());
+    assert.deepEqual(nextFinal.matchHistory.map(match => match.gameId), ["oddbid", "liar"]);
+    for (const row of nextFinal.leaderboard) {
+      const earlier = final.leaderboard.find(entry => entry.id === row.id).score;
+      assert.equal(row.score, earlier + Number(nextFinal.finalWinnerIds.includes(row.id)));
+    }
+  });
+}

@@ -16,8 +16,9 @@ export const GamePicker = ({ room, onRoom }: { room: Room; onRoom: (room: Room) 
   const selected = gameId && gameOptions[gameId];
   const count = room.participants.length;
   const playersNeeded = selected ? Math.max(0, selected.minimumPlayers - count) : 0;
+  const overCapacity = selected?.maximumPlayers !== undefined && count > selected.maximumPlayers;
   const targetScore = rematch ? parseTargetScore(target) : room.targetScore;
-  const canStart = selected && playersNeeded === 0 && targetScore !== null && !pending;
+  const canStart = selected && playersNeeded === 0 && !overCapacity && targetScore !== null && !pending;
   const autoOpen = !rematch && !continuingId;
 
   useEffect(() => {
@@ -34,12 +35,13 @@ export const GamePicker = ({ room, onRoom }: { room: Room; onRoom: (room: Room) 
   };
 
   const availability = <p className="game-note" role="status">현재 {count}명 접속 중
-    {playersNeeded > 0 && ` · ${playersNeeded}명이 더 필요해요.`}</p>;
+    {playersNeeded > 0 && ` · ${playersNeeded}명이 더 필요해요.`}
+    {overCapacity && ` · ${selected.maximumPlayers}명까지 시작할 수 있어요.`}</p>;
   if (continuingId) {
     return (
       <form onSubmit={startRound}>
         <button type="submit" className="primary" disabled={!canStart}>{pending ? "시작 중…" : "다음 판 시작"}</button>
-        {playersNeeded > 0 && availability}
+        {(playersNeeded > 0 || overCapacity) && availability}
         {error && <p className="error" role="alert">{error}</p>}
       </form>
     );
@@ -58,7 +60,7 @@ export const GamePicker = ({ room, onRoom }: { room: Room; onRoom: (room: Room) 
               <label className="game-option" key={game.id}>
                 <input type="radio" name="game" value={game.id} checked={selectedId === game.id}
                   onChange={() => setSelectedId(game.id)} required />
-                <span><strong>{game.title}</strong><small>{game.minimumPlayers}명 이상</small><span>{game.description}</span></span>
+                <span><strong>{game.title}</strong><small>{game.maximumPlayers ? `${game.minimumPlayers}~${game.maximumPlayers}명` : `${game.minimumPlayers}명 이상`}</small><span>{game.description}</span></span>
               </label>
             ))}
           </fieldset>

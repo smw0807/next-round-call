@@ -1,8 +1,10 @@
 import { withGuestSessionLock } from "./guest-session-lock";
 import { getAuthClient } from "./auth/client";
+import { isPositiveInteger, isRecord } from "./api-values";
+import { isOddBidGame, isOddBidResult, type OddBidGame, type OddBidResult } from "./oddbid-api";
 
 export type Participant = { id: string; nickname: string; isHost: boolean };
-export type GameId = "liar";
+export type GameId = "liar" | "oddbid";
 type LeaderboardEntry = { id: string; nickname: string; memberNumber: number; score: number; rank: number };
 type MatchResult = {
   matchNumber: number;
@@ -18,7 +20,7 @@ export type LiarOutcome = {
   guess: string | null;
 };
 export type LiarResult = LiarOutcome & { liarId: string };
-type PreviousResult = LiarResult & { roundId: string; liarNickname: string; liarNumber: number };
+type PreviousLiarResult = LiarResult & { roundId: string; liarNickname: string; liarNumber: number };
 export type LiarGame = {
   kind: "liar";
   roundId: string;
@@ -46,8 +48,8 @@ export type Room = {
   participants: Participant[];
   leaderboard: LeaderboardEntry[];
   gameRevision: number;
-  game: LiarGame | null;
-  previousResult: PreviousResult | null;
+  game: LiarGame | OddBidGame | null;
+  previousResult: PreviousLiarResult | OddBidResult | null;
   historyNotice: string | null;
 };
 
@@ -56,20 +58,6 @@ export class RoomApiError extends Error {
     super(message);
   }
 }
-
-/**
- * 서버 응답의 속성을 읽기 전에 객체인지 확인한다.
- * @example isRecord({ nickname: "다람쥐" })
- */
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null;
-
-/**
- * 경기 번호와 목표 점수에 사용할 수 있는 정수인지 확인한다.
- * @example isPositiveInteger(body.targetScore)
- */
-const isPositiveInteger = (value: unknown): value is number =>
-  typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 
 /**
  * 목표 입력란에 적은 십진 정수를 서버가 받을 점수로 변환한다.
@@ -109,7 +97,7 @@ const isLeaderboard = (value: unknown): value is LeaderboardEntry[] =>
  * 현재 클라이언트에서 선택하고 경기 기록으로 표시할 수 있는 게임인지 확인한다.
  * @example isGameId(result.gameId)
  */
-const isGameId = (value: unknown): value is GameId => value === "liar";
+const isGameId = (value: unknown): value is GameId => value === "liar" || value === "oddbid";
 
 /**
  * 종료된 방의 승자 ID가 순위표의 참가자와 모두 연결되는지 확인한다.
@@ -152,9 +140,9 @@ const isLiarResult = (value: unknown): value is LiarResult =>
 
 /**
  * 참가자 목록이 달라진 뒤에도 지난 판의 결과를 표시할 수 있는지 확인한다.
- * @example isPreviousResult(snapshot.previousResult)
+ * @example isPreviousLiarResult(snapshot.previousResult)
  */
-const isPreviousResult = (value: unknown): value is PreviousResult =>
+const isPreviousLiarResult = (value: unknown): value is PreviousLiarResult =>
   isRecord(value) && typeof value.roundId === "string" &&
   typeof value.liarNickname === "string" && typeof value.liarNumber === "number" &&
   Number.isSafeInteger(value.liarNumber) && value.liarNumber > 0 && isLiarResult(value);
@@ -226,9 +214,9 @@ export const requestRoom = async (path: string, options: RequestInit): Promise<R
       !isFinalWinnerList(body.finalWinnerIds, body.phase, body.matchLeaderboard) ||
       !Array.isArray(body.matchHistory) || !body.matchHistory.every(isMatchResult) ||
       typeof body.gameRevision !== "number" || !Number.isSafeInteger(body.gameRevision) || body.gameRevision < 0 ||
-      (body.game !== null && !isLiarGame(body.game)) ||
+      (body.game !== null && !isLiarGame(body.game) && !isOddBidGame(body.game)) ||
       (body.historyNotice != null && typeof body.historyNotice !== "string") ||
-      (body.previousResult !== null && !isPreviousResult(body.previousResult))) {
+      (body.previousResult !== null && !isPreviousLiarResult(body.previousResult) && !isOddBidResult(body.previousResult))) {
     throw new Error("방 정보를 읽을 수 없어요. 잠시 후 다시 시도해 주세요.");
   }
   return {
