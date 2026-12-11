@@ -190,7 +190,7 @@ const LobbyForAccount = ({ roomId, signedIn }: { roomId: string; signedIn: boole
           : <p className="intro">{room.matchGameId ? "다음 판을 기다리고 있어요." :
             isHost ? "함께 플레이할 게임을 선택해 주세요." : "방장이 이번 경기의 게임을 선택하고 있어요."}</p>}
         {isHost && (!game || game.stage === "result") &&
-          <GamePicker key={game?.roundId ?? room.matchNumber} room={room} onRoom={applyGameResponse} />}
+          <GamePicker key={`picker-${game?.roundId ?? room.matchNumber}`} room={room} onRoom={applyGameResponse} />}
         {previousResult && previousResult.roundId !== game?.roundId &&
           <PreviousRound key={previousResult.roundId} room={room} />}
         {game ? <details className="room-details"><summary>방 초대 및 접속자</summary>{roomInfo}</details> : roomInfo}
