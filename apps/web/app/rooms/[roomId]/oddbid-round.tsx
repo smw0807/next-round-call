@@ -1,19 +1,10 @@
 import Image from "next/image";
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import type { OddBidGame, OddBidResult } from "../../oddbid-api";
 import type { Room } from "../../room-api";
+import { playerName } from "./player-name";
+import { useSecondsLeft } from "./use-seconds-left";
 import { useGameMutation } from "./use-game-mutation";
-
-/**
- * 동명이인은 방 입장 번호로 구분하고 본인 이름을 표시한다.
- * @example bidderName(room, game.highestBidderId)
- */
-const bidderName = (room: Room, id: string) => {
-  const bidder = room.leaderboard.find(member => member.id === id);
-  if (!bidder) return "참가자";
-  const shared = room.leaderboard.some(member => member.id !== id && member.nickname === bidder.nickname);
-  return bidder.nickname + (shared ? ` (입장 ${bidder.memberNumber}번)` : "") + (id === room.viewerId ? " (나)" : "");
-};
 
 // 경매 총점과 방 점수를 구분하고, 달성 여부와 합산 근거를 최종 결과에서 공개한다.
 export const OddBidStandings = ({ standings, room }: { standings: OddBidResult["standings"]; room: Room }) => {
@@ -23,7 +14,7 @@ export const OddBidStandings = ({ standings, room }: { standings: OddBidResult["
     <ol>
       {standings.map(entry => <li key={entry.playerId}>
         <div className="auction-line">
-          <strong>{ranks.indexOf(entry.rank) !== ranks.lastIndexOf(entry.rank) && "공동 "}{entry.rank}위 · {bidderName(room, entry.playerId)}</strong>
+          <strong>{ranks.indexOf(entry.rank) !== ranks.lastIndexOf(entry.rank) && "공동 "}{entry.rank}위 · {playerName(room, entry.playerId)}</strong>
           {entry.rank === 1 && <span className="auction-award">방 점수 +1점</span>}
         </div>
         <p>경매 총점 <b>{entry.total}점</b></p>
@@ -32,23 +23,6 @@ export const OddBidStandings = ({ standings, room }: { standings: OddBidResult["
       </li>)}
     </ol>
   </section>;
-};
-
-/**
- * 서버에서 알려준 남은 시간을 기준으로 다음 접속 확인 사이의 카운트다운을 표시한다.
- * @example const seconds = useSecondsLeft(game.endsAt, game.serverNow);
- */
-const useSecondsLeft = (endsAt: number | null, serverNow: number) => {
-  const duration = Math.max(0, (endsAt ?? serverNow) - serverNow);
-  const [seconds, setSeconds] = useState(Math.ceil(duration / 1000));
-  useEffect(() => {
-    const localEnd = performance.now() + duration;
-    const tick = () => setSeconds(Math.max(0, Math.ceil((localEnd - performance.now()) / 1000)));
-    tick();
-    const timer = window.setInterval(tick, 200);
-    return () => window.clearInterval(timer);
-  }, [duration, serverNow]);
-  return seconds;
 };
 
 // 입찰은 버튼을 눌렀을 때 표시 중인 물건의 식별자와 금액으로 한 번만 보낸다.
@@ -86,7 +60,7 @@ const AuctionLot = ({ room, game, pending, onBid }: {
     </div>
     <p className="auction-price" role="status">
       {game.highestBidderId
-        ? <>{isAuction ? "최고 입찰" : "낙찰"} · {bidderName(room, game.highestBidderId)} <strong>{game.highestBid}코인</strong></>
+        ? <>{isAuction ? "최고 입찰" : "낙찰"} · {playerName(room, game.highestBidderId)} <strong>{game.highestBid}코인</strong></>
         : isAuction ? "첫 입찰을 기다리고 있어요." : "입찰자가 없어 유찰됐어요."}
     </p>
     {viewer && isAuction && <form className="round-form" onSubmit={submit}>
@@ -104,7 +78,7 @@ const AuctionLot = ({ room, game, pending, onBid }: {
     {game.bidHistory.length > 0 && <details className="room-details">
       <summary>이번 물건 입찰 기록</summary>
       <ol className="auction-records" aria-label="최근 입찰 순서">{game.bidHistory.map(bid =>
-        <li key={bid.amount}><strong>{bidderName(room, bid.playerId)}</strong><span>{bid.amount}코인</span></li>)}</ol>
+        <li key={bid.amount}><strong>{playerName(room, bid.playerId)}</strong><span>{bid.amount}코인</span></li>)}</ol>
     </details>}
   </section>;
 };
@@ -133,13 +107,13 @@ export const OddBidRound = ({ room, game, isHost, onRoom }: {
       <h2>낙찰 기록</h2>
       <ol className="auction-records">{game.lotResults.map(lot => <li key={lot.lotNumber}>
         <strong>{lot.item.name}</strong>
-        <span>{lot.winnerId ? `${bidderName(room, lot.winnerId)} · ${lot.price}코인` : "유찰"}</span>
+        <span>{lot.winnerId ? `${playerName(room, lot.winnerId)} · ${lot.price}코인` : "유찰"}</span>
       </li>)}</ol>
     </section>}
     <details className="room-details">
       <summary>참가자 잔액과 점수 규칙</summary>
       <ul className="auction-records">{game.players.map(player => <li key={player.id}>
-        <strong>{bidderName(room, player.id)}</strong><span>{player.coins}코인</span>
+        <strong>{playerName(room, player.id)}</strong><span>{player.coins}코인</span>
       </li>)}</ul>
       <p className="game-note">경매 5회 후 남은 코인, 물건 가치, 임무 보너스를 합산해요. 총점 1위는 공동 1위를 포함해 방 점수를 1점씩 받아요.</p>
     </details>

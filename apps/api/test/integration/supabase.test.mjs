@@ -179,6 +179,42 @@ test("두 계정의 개인 전적을 격리하고 서버 재시작 후 경기당
       assert.equal(matches[0].won, won);
     }
   });
+  await t.test("눈치 넘버 세 라운드가 끝난 경기만 계정별로 기록하고 게스트는 제외한다", async numberTest => {
+    const rooms = app.get(RoomsService);
+    const [a, b] = accounts.map(account => "Bearer " + account.token);
+    const { roomId: id } = await rooms.create("a", "가", a);
+    await rooms.join(id, "b", "나", b);
+    await rooms.join(id, "guest", "손님");
+    const goal = rooms.setTargetScore(id, "a", { expectedRevision: 0, targetScore: 1 });
+    await rooms.start(id, "a", goal.gameRevision, a);
+    const { game } = await rooms.selectGame(id, "a", { gameId: "nunchi-number", expectedRevision: goal.gameRevision }, a);
+    let now = game.serverNow;
+    numberTest.mock.method(Date, "now", () => now);
+    for (const [index, picks] of [[1, 2, 2], [2, 2, 1], [3, 3, 3]].entries()) {
+      for (const [i, session] of ["a", "b", "guest"].entries()) {
+        await rooms.heartbeat(id, session, "f".repeat(32), [a, b, undefined][i]);
+        const room = rooms.actInGame(id, game.roundId, session, { type: "pick", turnNumber: index + 1, number: picks[i] });
+        assert.equal(room.phase, "playing");
+        if (i === 2) now = room.game.endsAt;
+      }
+    }
+    const result = await rooms.read(id, "a", a);
+    assert.equal(result.phase, "finished");
+    assert.equal(result.finalWinnerIds.length, 2);
+    await waitStored(1, id);
+    for (const [i, account] of accounts.entries()) {
+      const response = await fetch(endpoint, { headers: { Authorization: "Bearer " + account.token } });
+      assert.equal(response.status, 200);
+      const history = await response.json();
+      assert.deepEqual(history.byGame.find(type => type.gameId === "nunchi-number"), {
+        gameId: "nunchi-number", played: 1, wins: Number(i === 0), losses: Number(i === 1),
+      });
+      const matches = history.recent.filter(row => row.roomId === id);
+      assert.equal(matches.length, 1);
+      assert.equal(matches[0].won, i === 0);
+      assert.equal(matches[0].score, Number(i === 0));
+    }
+  });
   // 같은 경기의 한 계정이 저장 전에 탈퇴해도 나머지 사용자의 전적은 남는다.
   const removed = await fetch(url + "/auth/v1/admin/users/" + accounts[1].id, { method: "DELETE", headers: adminHeaders });
   assert.ok(removed.ok);

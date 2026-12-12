@@ -211,3 +211,22 @@ a { color: var(--accent); }
 .auction-records li, .auction-results li { padding: 8px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .auction-records span { color: var(--muted); text-align: right; }
 .auction-award { flex: none; color: var(--accent); font-size: .9rem; font-weight: 700; }
+
+.number-turn { margin-top: 18px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; }
+.number-turn-heading, .number-results li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.number-turn-heading [role="timer"] { color: var(--muted); font-size: .9rem; font-variant-numeric: tabular-nums; }
+.number-turn > p { margin-top: 8px; }
+.number-options { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 16px 0; }
+.number-options button { min-height: 52px; padding: 8px; font-size: 1.4rem; font-variant-numeric: tabular-nums; }
+.number-options button:disabled { cursor: default; }
+.number-options button[aria-pressed="true"] { opacity: 1; color: white; background: var(--accent); }
+.number-reveals, .number-results > ul { list-style: none; margin: 12px 0; padding: 0; }
+.number-reveals li { display: grid; grid-template-columns: 2.25rem 1fr auto; align-items: baseline; gap: 8px; padding: 7px; border-bottom: 1px solid var(--line); }
+.number-face { color: var(--accent); font-size: 1.2rem; font-variant-numeric: tabular-nums; }
+.number-reveals span, .number-results strong, .number-results p, .number-recap summary { overflow-wrap: anywhere; }
+.hidden-number, .number-reveals small { color: var(--muted); }
+.winning-number { background: #f2effc; color: var(--accent); border-radius: 8px; }
+.number-results > ul > li { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.number-results li > span { text-align: right; }
+.number-results li b { color: var(--accent); font-size: .9rem; }
+.number-recap .room-details { margin-top: 12px; padding-top: 10px; }

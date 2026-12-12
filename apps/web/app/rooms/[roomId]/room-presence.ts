@@ -29,8 +29,9 @@ export const watchRoom = (roomId: string, onRoom: (room: Room) => void, onError:
       pending = true;
       try {
         const room = await requestRoom(`${path}/presence`, { method: "POST", headers, body, signal });
-        // 경매 중에는 마감과 최고 입찰가를 더 자주 확인한다.
-        pollDelay = room.phase === "playing" && room.game?.kind === "oddbid" && room.game.stage !== "result" ? 750 : 2000;
+        // 시간 제한이 있는 판은 마감과 순차 공개를 놓치지 않도록 자주 확인한다.
+        const game = room.game;
+        pollDelay = room.phase === "playing" && game && "endsAt" in game && game.stage !== "result" ? 750 : 2000;
         if (!signal.aborted) onRoom(room);
       } catch (error) {
         if (signal.aborted) return;
