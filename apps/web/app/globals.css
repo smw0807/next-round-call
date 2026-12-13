@@ -106,6 +106,32 @@ a { color: var(--accent); }
 }
 .game-modal::backdrop { background: #211b35a8; }
 .game-modal h2 { font-size: 1.5rem; }
+.panel-heading, .guide-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.guide-button { min-height: 44px; padding: 6px 12px; border-color: var(--line); font-size: .9rem; }
+.rules-guide { width: min(32rem, calc(100% - 24px)); padding: 0; }
+.rules-guide[open] { display: flex; flex-direction: column; }
+.guide-header { flex: none; padding: 16px 20px; border-bottom: 1px solid var(--line); }
+.guide-content { overflow-y: auto; overscroll-behavior: contain; padding: 8px 20px 20px; }
+.guide-game { border-bottom: 1px solid var(--line); }
+.guide-game summary {
+  display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 8px 4px;
+  cursor: pointer; list-style: none;
+}
+.guide-game summary::-webkit-details-marker { display: none; }
+.guide-game summary::after {
+  content: ""; flex: none; width: 7px; height: 7px; margin-right: 4px;
+  border: solid var(--accent); border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
+.guide-game[open] summary::after { transform: rotate(225deg); }
+.guide-game summary span { margin-left: auto; white-space: nowrap; color: var(--muted); font-size: .875rem; }
+.guide-game summary:hover, .guide-game[open] summary { color: var(--accent); }
+.guide-rules { padding: 0 4px 16px; }
+.guide-rules ol { margin: 0; padding-left: 1.5rem; }
+.guide-rules li + li { margin-top: 6px; }
+.guide-rules li::marker { color: var(--accent); font-weight: 700; }
+.guide-rules p { margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: #f5f2fc; }
+.guide-rules p strong { color: var(--accent); }
+.guide-goal { margin-top: 16px; color: var(--muted); font-size: .9rem; }
 .game-options { margin: 18px 0 10px; padding: 0; border: 0; }
 .game-options legend { margin-bottom: 8px; font-weight: 650; }
 .game-option {
