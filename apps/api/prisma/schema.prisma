@@ -23,3 +23,19 @@ model AccountMatchResult {
   @@index([userId, finishedAt(sort: Desc), roomId, matchNumber(sort: Desc)], map: "account_match_results_recent")
   @@map("account_match_results")
 }
+
+// API가 발급한 게스트 쿠키의 해시만 저장한다.
+model GuestSession {
+  digest String @id
+
+  @@map("guest_sessions")
+}
+
+// 방과 참가자, 점수를 하나의 버전으로 함께 확정한다.
+model StoredRoom {
+  id      String @id @db.Uuid
+  version Int
+  state   String
+
+  @@map("stored_rooms")
+}

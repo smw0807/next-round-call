@@ -1,6 +1,6 @@
 import "reflect-metadata";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +10,9 @@ import { test } from "node:test";
 import { NestFactory } from "@nestjs/core";
 import { AppModule } from "../../dist/app.module.js";
 import { AccountHistoryService } from "../../dist/account-history/account-history.service.js";
-import { RoomsService } from "../../dist/rooms/rooms.service.js";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { PrismaClient } from "../../dist/generated/prisma/client.js";
+import { RoomStorage } from "../../dist/room-storage/room-storage.js";
 
 /** 테스트에 사용할 수 있는 루프백 주소인지 확인한다. @example isLocalEndpoint(url, ["postgresql:"]) */
 const isLocalEndpoint = (value, protocols) => {
@@ -42,9 +44,18 @@ test("두 계정의 개인 전적을 격리하고 서버 재시작 후 경기당
   const adminHeaders = { apikey: secret, "Content-Type": "application/json", ...(secret.startsWith("eyJ") && { Authorization: "Bearer " + secret }) };
   const accounts = [];
   const activeIds = new Set();
+  const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: databaseUrl }) });
+  const testRoomIds = [];
+  const guestDigests = [];
   let app;
   t.after(async () => {
     await app?.close();
+    try {
+      await db.storedRoom.deleteMany({ where: { id: { in: testRoomIds } } });
+      await db.guestSession.deleteMany({ where: { digest: { in: guestDigests } } });
+    } finally {
+      await db.$disconnect();
+    }
     for (const id of activeIds) await fetch(url + "/auth/v1/admin/users/" + id, { method: "DELETE", headers: adminHeaders });
     await rm(folder, { recursive: true, force: true });
   });
@@ -100,6 +111,13 @@ test("두 계정의 개인 전적을 격리하고 서버 재시작 후 경기당
   const table = url + "/rest/v1/account_match_results";
   const anonymous = await fetch(table + "?select=room_id", { headers: { apikey: publicKey } });
   assert.equal(anonymous.status, 401);
+  // 방 참가자가 로그인해도 Data API로 원본 방 상태나 게스트 식별자를 직접 가져올 수 없다.
+  for (const name of ["stored_rooms", "guest_sessions"]) {
+    const path = url + "/rest/v1/" + name + "?limit=0";
+    assert.equal((await fetch(path, { headers: { apikey: publicKey } })).status, 401);
+    const headers = { apikey: publicKey, Authorization: "Bearer " + accounts[0].token };
+    assert.equal((await fetch(path, { headers })).status, 403);
+  }
   for (const [index, user] of accounts.entries()) {
     const headers = { apikey: publicKey, Authorization: "Bearer " + user.token };
     const other = accounts[1 - index];
@@ -147,29 +165,56 @@ test("두 계정의 개인 전적을 격리하고 서버 재시작 후 경기당
     { gameId: "liar", played: 1, wins: 0, losses: 1 },
     { gameId: "ranking-test", played: 34, wins: 16, losses: 18 },
   ]);
+  const origin = await app.getUrl();
+  const players = [];
+  // 실제 게스트 쿠키와 로그인 토큰을 별도로 발급해 같은 방에서 비회원과 함께 플레이한다.
+  for (const [index, nickname] of ["가", "나", "손님"].entries()) {
+    const issued = await fetch(origin + "/guest-session", { method: "POST" });
+    assert.equal(issued.status, 204);
+    const cookie = issued.headers.get("set-cookie").split(";")[0];
+    guestDigests.push(createHash("sha256").update(cookie.slice("nrc_guest=".length)).digest("hex"));
+    players.push({ nickname, headers: {
+      cookie, "Content-Type": "application/json",
+      ...(accounts[index] && { Authorization: "Bearer " + accounts[index].token }),
+    } });
+  }
+  const [host, friend, guest] = players;
+  /** 실제 API 응답을 반환하며 예외 상황도 HTTP 상태 코드로 확인한다. @example request(host, path, {}) */
+  const request = async (player, path, body, status = 200) => {
+    const response = await fetch(origin + path, {
+      method: body === undefined ? "GET" : "POST", headers: player.headers, body: JSON.stringify(body),
+    });
+    assert.equal(response.status, status, path);
+    return response.json();
+  };
+  /** 각 미니게임을 같은 두 계정·한 게스트로 시작한다. @example startMatch("oddbid", 1) */
+  const startMatch = async (gameId, targetScore) => {
+    const created = await request(host, "/rooms", { nickname: host.nickname }, 201);
+    const id = created.roomId, path = "/rooms/" + id;
+    testRoomIds.push(id);
+    await request(friend, path + "/join", { nickname: friend.nickname });
+    const joined = await request(guest, path + "/join", { nickname: guest.nickname });
+    const goal = await request(host, path + "/target-score", { expectedRevision: 0, targetScore });
+    const started = await request(host, path + "/start", { expectedRevision: goal.gameRevision });
+    const startRound = expectedRevision => request(host, path + "/games", { gameId, expectedRevision });
+    const room = await startRound(started.gameRevision);
+    const act = (roundId, player, body, status) => request(player, path + "/games/" + roundId + "/actions", body, status);
+    return { id, path, room, hostId: created.viewerId, guestId: joined.viewerId, startRound, act };
+  };
   await t.test("OddBid 공동 우승 경기의 방 점수를 실제 계정별 승패로 저장한다", async auctionTest => {
-    const rooms = app.get(RoomsService);
-    const [a, b] = accounts.map(account => "Bearer " + account.token);
-    const created = await rooms.create("a", "가", a);
-    const id = created.roomId;
-    await rooms.join(id, "b", "나", b);
-    await rooms.join(id, "guest", "손님");
-    const goal = rooms.setTargetScore(id, "a", { expectedRevision: 0, targetScore: 1 });
-    await rooms.start(id, "a", goal.gameRevision, a);
-    const { game } = await rooms.selectGame(id, "a", { gameId: "oddbid", expectedRevision: goal.gameRevision }, a);
+    const { id, path, room: { game }, act } = await startMatch("oddbid", 1);
     // 해당 물건의 수집 임무가 없는 로그인 참가자가 100코인을 쓰면 다른 계정과 게스트가 공동 우승한다.
-    const buyer = game.myMission.targetItem === game.item.id ? "b" : "a";
-    rooms.actInGame(id, game.roundId, buyer, { type: "bid", auctionId: game.auctionId, amount: 100 });
+    const buyer = game.myMission.targetItem === game.item.id ? friend : host;
+    await act(game.roundId, buyer, { type: "bid", auctionId: game.auctionId, amount: 100 });
     const finishTime = game.endsAt + 120_000;
     auctionTest.mock.method(Date, "now", () => finishTime);
-    const finished = await rooms.read(id, "a", a);
+    const finished = await request(host, path);
     assert.equal(finished.finalWinnerIds.length, 2);
-    await waitStored(1, id);
-    for (const [index, session] of ["a", "b"].entries()) {
+    for (const [index, player] of [host, friend].entries()) {
       const response = await fetch(endpoint, { headers: { Authorization: "Bearer " + accounts[index].token } });
       assert.equal(response.status, 200);
       const history = await response.json();
-      const won = session !== buyer;
+      const won = player !== buyer;
       assert.deepEqual(history.byGame.find(game => game.gameId === "oddbid"), {
         gameId: "oddbid", played: 1, wins: Number(won), losses: Number(!won),
       });
@@ -180,28 +225,20 @@ test("두 계정의 개인 전적을 격리하고 서버 재시작 후 경기당
     }
   });
   await t.test("눈치 넘버 세 라운드가 끝난 경기만 계정별로 기록하고 게스트는 제외한다", async numberTest => {
-    const rooms = app.get(RoomsService);
-    const [a, b] = accounts.map(account => "Bearer " + account.token);
-    const { roomId: id } = await rooms.create("a", "가", a);
-    await rooms.join(id, "b", "나", b);
-    await rooms.join(id, "guest", "손님");
-    const goal = rooms.setTargetScore(id, "a", { expectedRevision: 0, targetScore: 1 });
-    await rooms.start(id, "a", goal.gameRevision, a);
-    const { game } = await rooms.selectGame(id, "a", { gameId: "nunchi-number", expectedRevision: goal.gameRevision }, a);
+    const { id, path, room: { game }, act } = await startMatch("nunchi-number", 1);
     let now = game.serverNow;
     numberTest.mock.method(Date, "now", () => now);
     for (const [index, picks] of [[1, 2, 2], [2, 2, 1], [3, 3, 3]].entries()) {
-      for (const [i, session] of ["a", "b", "guest"].entries()) {
-        await rooms.heartbeat(id, session, "f".repeat(32), [a, b, undefined][i]);
-        const room = rooms.actInGame(id, game.roundId, session, { type: "pick", turnNumber: index + 1, number: picks[i] });
+      for (const [i, player] of players.entries()) {
+        await request(player, path + "/presence", { connectionId: "f".repeat(32) });
+        const room = await act(game.roundId, player, { type: "pick", turnNumber: index + 1, number: picks[i] });
         assert.equal(room.phase, "playing");
         if (i === 2) now = room.game.endsAt;
       }
     }
-    const result = await rooms.read(id, "a", a);
+    const result = await request(host, path);
     assert.equal(result.phase, "finished");
     assert.equal(result.finalWinnerIds.length, 2);
-    await waitStored(1, id);
     for (const [i, account] of accounts.entries()) {
       const response = await fetch(endpoint, { headers: { Authorization: "Bearer " + account.token } });
       assert.equal(response.status, 200);
@@ -216,31 +253,37 @@ test("두 계정의 개인 전적을 격리하고 서버 재시작 후 경기당
     }
   });
   await t.test("베스킨라빈스31 두 판으로 목표에 도달하고 재전송해도 계정별 승패는 한 건이다", async gameTest => {
-    const rooms = app.get(RoomsService);
+    const { id, hostId, guestId, room: firstRound, startRound, act } = await startMatch("baskin-31", 2);
     const enqueue = gameTest.mock.method(service, "enqueue");
-    const [a, b] = accounts.map(account => "Bearer " + account.token);
-    const { roomId: id, viewerId: hostId } = await rooms.create("a", "가", a);
-    await rooms.join(id, "b", "나", b);
-    const { viewerId: guestId } = await rooms.join(id, "guest", "손님");
-    const goal = rooms.setTargetScore(id, "a", { expectedRevision: 0, targetScore: 2 });
-    let room = await rooms.start(id, "a", goal.gameRevision, a);
-    const sessions = ["a", "b", "guest"];
+    let room = firstRound;
     for (let round = 1; round <= 2; round++) {
-      const { game } = await rooms.selectGame(id, "a", { gameId: "baskin-31", expectedRevision: room.gameRevision }, a);
+      if (round === 2) room = await startRound(room.gameRevision);
+      const { game } = room;
       // 세 명이 번갈아 세 개씩 말하면 A가 30에서 멈추고 B가 31을 말한다.
       for (let turn = 0; turn < 10; turn++) {
-        rooms.actInGame(id, game.roundId, sessions[turn % 3], { type: "say", expectedLastNumber: turn * 3, count: 3 });
+        await act(game.roundId, players[turn % 3], { type: "say", expectedLastNumber: turn * 3, count: 3 });
       }
       const last = { type: "say", expectedLastNumber: 30, count: 1 };
-      room = rooms.actInGame(id, game.roundId, "b", last);
-      assert.throws(() => rooms.actInGame(id, game.roundId, "b", last), error => error.getStatus() === 409);
+      room = await act(game.roundId, friend, last);
+      await act(game.roundId, friend, last, 409);
       assert.equal(room.phase, round === 1 ? "playing" : "finished");
-      assert.equal(enqueue.mock.callCount(), round === 1 ? 0 : 1);
+      assert.equal(enqueue.mock.callCount(), 0, "DB 방 정산은 같은 트랜잭션에서 즉시 기록한다.");
+      assert.equal(await db.accountMatchResult.count({ where: { roomId: id } }), round === 1 ? 0 : 2);
     }
     assert.deepEqual(room.finalWinnerIds, [hostId, guestId]);
-    const [batch] = enqueue.mock.calls[0].arguments;
+    const storedRoom = await db.storedRoom.findUniqueOrThrow({ where: { id } });
+    const state = JSON.parse(storedRoom.state);
+    assert.equal(state.phase, "finished");
+    assert.deepEqual(state.finalWinnerIds, room.finalWinnerIds);
+    const batch = (await db.accountMatchResult.findMany({ where: { roomId: id } })).map(row => ({
+      ...row, finishedAt: row.finishedAt.toISOString(), score: Number(row.score),
+    }));
     assert.deepEqual(batch.map(row => row.userId).sort(), accounts.map(account => account.id).sort());
-    await waitStored(1, id);
+    // DB 함수가 결과를 거절하면 같은 트랜잭션의 방 버전 변경도 롤백돼야 한다.
+    const invalid = { ...batch[0], matchNumber: 2, score: -1 };
+    await assert.rejects(app.get(RoomStorage).save(id, storedRoom.version, storedRoom.state, [invalid]),
+      error => error.getStatus() === 503);
+    assert.equal((await db.storedRoom.findUniqueOrThrow({ where: { id } })).version, storedRoom.version);
     service.enqueue(batch);
     await waitStored(1, id);
 
@@ -259,31 +302,24 @@ test("두 계정의 개인 전적을 격리하고 서버 재시작 후 경기당
     }
   });
   await t.test("한 장 더?는 보석을 확보한 공동 우승자와 빈손인 참가자의 경기 전적을 한 번만 저장한다", async () => {
-    const rooms = app.get(RoomsService);
-    const [a, b] = accounts.map(account => "Bearer " + account.token);
-    const { roomId: id, viewerId: hostId } = await rooms.create("a", "가", a);
-    await rooms.join(id, "b", "나", b);
-    const { viewerId: guestId } = await rooms.join(id, "guest", "손님");
-    const goal = rooms.setTargetScore(id, "a", { expectedRevision: 0, targetScore: 1 });
-    await rooms.start(id, "a", goal.gameRevision, a);
-    let { game } = await rooms.selectGame(id, "a", { gameId: "one-more-card", expectedRevision: goal.gameRevision }, a);
+    const { id, path, hostId, guestId, room, act } = await startMatch("one-more-card", 1);
+    let { game } = room;
     // A와 게스트는 첫 카드에 귀환하고, B는 함정이 겹칠 때까지 남는다. 덱을 어떻게 섞어도 승패가 같다.
     for (let number = 1; number <= 3; number++) {
       const first = { type: "choose", expeditionNumber: number, cardNumber: 1, choice: "leave" };
-      rooms.actInGame(id, game.roundId, "a", first);
-      rooms.actInGame(id, game.roundId, "guest", first);
+      await act(game.roundId, host, first);
+      await act(game.roundId, guest, first);
       for (let cardNumber = 1; game.stage === "choosing" && game.expeditionNumber === number; cardNumber++) {
         assert.equal(game.cards.length, cardNumber);
         assert.ok(cardNumber <= 13);
-        game = rooms.actInGame(id, game.roundId, "b", {
+        game = (await act(game.roundId, friend, {
           ...first, cardNumber, choice: "continue",
-        }).game;
+        })).game;
       }
     }
-    const finished = await rooms.read(id, "a", a);
+    const finished = await request(host, path);
     assert.deepEqual(finished.finalWinnerIds, [hostId, guestId]);
     assert.ok(finished.previousResult.expeditions.every(expedition => expedition.endReason === "trap"));
-    await waitStored(1, id);
     for (const [index, account] of accounts.entries()) {
       const won = index === 0;
       const response = await fetch(endpoint, { headers: { Authorization: "Bearer " + account.token } });

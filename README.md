@@ -64,18 +64,18 @@ apps/
   api/  NestJS API 서버
 ```
 
-Next.js는 화면과 초대 링크를 제공하고 NestJS가 방·참가자·게스트 세션을 관리합니다. 대기실은 약 2초마다 참가자 목록과 방 순위를 갱신합니다. API를 재시작하면 진행 중인 방과 방 안의 종합 순위는 사라집니다. Supabase Postgres에 저장된 개인 전적은 다시 로그인하면 확인할 수 있습니다.
+Next.js는 화면과 초대 링크를 제공하고 NestJS가 방·참가자·게스트 세션을 관리합니다. 대기실은 약 2초마다 참가자 목록과 방 순위를 갱신합니다. DB를 연결하면 API를 재시작해도 같은 초대 링크와 게스트 쿠키로 방과 점수를 이어갑니다. 진행 중이던 판은 득점 없이 중단되고 방장이 다음 판을 열 수 있습니다. DB 주소가 없는 로컬 실행에서는 방과 세션을 메모리에 보관합니다.
 
 ## Supabase 프로젝트 연결
 
-1. 새 프로젝트는 SQL Editor 또는 Supabase CLI로 [개인 전적 마이그레이션](supabase/migrations/20261211000100_account_match_results.sql)을 한 번 적용합니다. 이미 적용한 프로젝트는 기존 테이블과 전적을 그대로 사용합니다. 테이블, 외래 키, RLS 정책과 정산 함수의 변경은 `supabase/migrations`에서 관리하고, [Prisma 모델](apps/api/prisma/schema.prisma)은 그 테이블에 매핑합니다.
+1. 새 프로젝트는 SQL Editor 또는 Supabase CLI로 [개인 전적](supabase/migrations/20261211000100_account_match_results.sql), [방과 게스트 세션](supabase/migrations/20261213000100_persistent_rooms.sql) 마이그레이션을 순서대로 적용합니다. 개인 전적 스키마가 있는 프로젝트에는 새 마이그레이션만 적용합니다. 테이블, 외래 키, RLS 정책과 정산 함수의 변경은 `supabase/migrations`에서 관리하고, [Prisma 모델](apps/api/prisma/schema.prisma)은 그 테이블에 매핑합니다.
 2. [웹 환경 예시](apps/web/.env.example)를 따라 `apps/web/.env.local`에 프로젝트 URL과 공개 키를 입력합니다. [API 환경 예시](apps/api/.env.example)를 따라 `apps/api/.env`에 같은 프로젝트의 URL·공개 키와 서버 전용 `DATABASE_URL`을 입력합니다. Supabase Dashboard의 **Connect → Session pooler**에서 포트 5432의 Postgres 연결 문자열을 복사하고 DB 비밀번호를 채웁니다. 비밀번호의 특수 문자는 URL 인코딩합니다. 호스팅 연결은 인증서와 호스트 이름을 검증하는 TLS(`sslmode=verify-full`)를 사용합니다. 프로젝트 CA가 필요하면 Dashboard에서 인증서를 받아 연결 문자열의 `sslrootcert`에 파일 경로를 지정합니다. API 설정을 바꾸면 API를 재시작합니다. [Prisma 연결 안내](https://supabase.com/docs/guides/database/prisma) · [Supabase TLS 안내](https://supabase.com/docs/guides/database/connecting-to-postgres#ssl)
 3. Authentication의 Email 공급자와 가입 허용 여부를 설정합니다. URL Configuration의 Site URL은 실제 웹 주소로, Redirect URLs에는 웹의 `/auth/callback` 주소를 등록합니다. 로컬 개발 예시는 `http://127.0.0.1:3000/auth/callback`입니다. 실제 사용하는 호스트와 포트를 맞춥니다.
 4. Google Cloud의 **Google Auth Platform → 클라이언트**에서 Supabase의 Google 공급자에 설정한 것과 같은 클라이언트 ID를 엽니다. **승인된 리디렉션 URI**에 이 프로젝트의 주소 `https://awyjiczxswxooovmhhhi.supabase.co/auth/v1/callback`을 등록합니다. Google이 `redirect_uri_mismatch`를 표시하면 이 항목이 요청의 콜백과 정확히 같은지 확인합니다. Supabase는 인증을 마친 뒤 3단계에서 등록한 웹의 `/auth/callback`으로 사용자를 보냅니다. [Supabase Google 로그인 가이드](https://supabase.com/docs/guides/auth/social-sign-in/auth-google)
 
-API용 DB 계정을 따로 만들었다면 조회를 위해 `authenticated` 역할로 전환할 수 있어야 하고, 정산을 위해 `public.record_match_results(jsonb)` 함수 실행 권한이 필요합니다.
+API용 DB 계정을 따로 만들었다면 서버 전용 방·게스트 테이블에 대한 RLS 정책과 읽기·쓰기 권한, `public.valid_room_members(jsonb)` 실행 권한을 설정합니다. 개인 전적 조회에는 `authenticated` 역할 전환, 정산에는 `public.record_match_results(jsonb)` 실행 권한이 필요합니다.
 
-NestJS는 정산한 계정별 결과를 먼저 API의 SQLite 대기열에 보관한 뒤 Postgres에 한 경기 단위로 전송합니다. 연결이 끊기면 재시도하며, API 재시작 시에도 같은 파일에서 전송을 이어갑니다. 기본 파일은 `apps/api/.data/history-outbox.sqlite`입니다. API 실행 위치나 컨테이너가 달라지는 환경에서는 `HISTORY_OUTBOX_PATH`를 프로젝트별 영구 볼륨의 절대 경로로 설정하세요.
+DB 연결 모드에서는 확정된 방 점수와 로그인 참가자의 개인 전적을 한 트랜잭션으로 반영합니다. 이전 버전이나 로컬 메모리 모드에서 대기 중인 개인 전적은 기존 `HISTORY_OUTBOX_PATH`의 SQLite 파일을 다시 열어 전송합니다. 기본 파일은 `apps/api/.data/history-outbox.sqlite`입니다. 이전 메모리 방은 첫 업그레이드 때 종료되므로 진행 중인 경기가 끝난 뒤 전환하세요.
 
 ## 로컬 실행
 
@@ -91,6 +91,7 @@ pnpm dev
 - 한 앱만 실행: `pnpm dev:web` 또는 `pnpm dev:api`
 - 검증: `pnpm typecheck` 및 `pnpm build`
 - 방 API 통합 테스트: `pnpm --filter @next-round-call/api test`
+- 재시작과 점수 복원 검증: 마이그레이션을 적용한 검증용 DB 주소를 `ROOM_TEST_DATABASE_URL`로 설정하고 `pnpm --filter @next-round-call/api test:room-persistence`를 실행합니다. 테스트는 자체 API 프로세스와 게스트 방을 생성한 뒤 정리합니다.
 
 Docker에서 로컬 Auth와 Postgres를 검증하려면 저장소 루트에서 `npx supabase start`를 실행합니다. `npx supabase status`에 표시되는 로컬 API URL, 공개 키, 비밀 키, DB URL을 각각 `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY`, `DATABASE_URL` 셸 환경 변수에 설정하고 `pnpm --filter @next-round-call/api test:supabase`를 실행합니다. 비밀 키는 이 테스트의 임시 계정 생성·삭제에 사용합니다. 테스트는 실제 로컬 Auth와 Postgres에서 계정별 격리, 정산 재시도·재시작 복구, 최근 경기와 전체 집계를 확인합니다.
 

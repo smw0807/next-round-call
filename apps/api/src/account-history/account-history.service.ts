@@ -11,6 +11,15 @@ export type HistoryRow = {
 };
 type VerifiedAccount = { userId: string; expiresAt: number };
 
+/**
+ * 서버 정산 결과를 Postgres 함수와 SQLite 전송 대기열이 공유하는 형식으로 변환한다.
+ * @example const payload = matchResultPayload(rows);
+ */
+export const matchResultPayload = (rows: readonly HistoryRow[]): string => JSON.stringify(rows.map(row => ({
+  user_id: row.userId, room_id: row.roomId, match_number: row.matchNumber, game_id: row.gameId,
+  finished_at: row.finishedAt, won: row.won, score: row.score,
+})));
+
 /** 검증된 토큰에서 방의 계정 연결이 만료되는 시각만 읽는다. @example tokenExpiry(accessToken) */
 const tokenExpiry = (token: string): number => {
   try {
@@ -91,13 +100,9 @@ export class AccountHistoryService implements OnModuleInit, OnModuleDestroy {
   // 정산 확정 전에 경기 하나의 모든 계정 결과를 한 행으로 디스크에 커밋한다.
   enqueue(rows: HistoryRow[]) {
     if (!rows.length) return;
-    const payload = rows.map(row => ({
-      user_id: row.userId, room_id: row.roomId, match_number: row.matchNumber,
-      game_id: row.gameId, finished_at: row.finishedAt, won: row.won, score: row.score,
-    }));
     const db = this.openQueue();
     db.prepare("INSERT OR IGNORE INTO pending_matches (room, match, payload) VALUES (?, ?, ?)")
-      .run(rows[0].roomId, rows[0].matchNumber, JSON.stringify(payload));
+      .run(rows[0].roomId, rows[0].matchNumber, matchResultPayload(rows));
     this.flush();
   }
 
