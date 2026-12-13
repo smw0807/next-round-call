@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, type OnModuleDestroy } from "@nestjs/common";
 import { AccountHistoryService } from "../account-history/account-history.service.js";
-import { LiarGame, type CompletedLiarRound } from "../games/liar/liar-game.js";
+import { Baskin31Game } from "../games/baskin-31/baskin-31-game.js";
+import { LiarGame } from "../games/liar/liar-game.js";
 import { LiarWordPool } from "../games/liar/liar-word-pool.js";
-import { NunchiNumberGame, type CompletedNunchiNumberRound } from "../games/nunchi-number/nunchi-number-game.js";
-import { OddBidGame, type CompletedOddBidRound } from "../games/oddbid/oddbid-game.js";
+import { NunchiNumberGame } from "../games/nunchi-number/nunchi-number-game.js";
+import { OddBidGame } from "../games/oddbid/oddbid-game.js";
 import { MatchAccounts } from "./match-accounts.js";
 import { applyRoundPoints, rankMembers } from "./room-scoring.js";
 
@@ -23,7 +24,7 @@ type Membership = {
   accountUnavailable?: boolean;
 };
 type TimedGame = OddBidGame | NunchiNumberGame;
-type RoomGame = LiarGame | TimedGame;
+type RoomGame = LiarGame | TimedGame | Baskin31Game;
 type CompletedMatch = {
   matchNumber: number;
   gameId: RoomGame["kind"];
@@ -46,7 +47,7 @@ type Room = {
   gameTimer?: NodeJS.Timeout;
   liarWordPool: LiarWordPool;
   gameRevision: number;
-  previousResult: CompletedLiarRound | CompletedOddBidRound | CompletedNunchiNumberRound | null;
+  previousResult: NonNullable<RoomGame["completedRound"]>["result"] | null;
   roundAccounts: Map<string, string | null>;
   matchAccounts: MatchAccounts;
 };
@@ -54,6 +55,19 @@ type Room = {
 const presenceTimeoutMs = 15_000;
 const closedConnectionRetentionMs = 60_000;
 const hostReconnectGraceMs = 5_000;
+const playerLimits = {
+  liar: { min: 3, max: Infinity, requirement: "방장을 포함해 3명 이상 접속해야 라이어 게임을 시작할 수 있어요." },
+  oddbid: { min: 3, max: 6, requirement: "OddBid는 방장을 포함해 3~6명이 접속해야 시작할 수 있어요." },
+  "nunchi-number": { min: 3, max: 6, requirement: "눈치 넘버는 방장을 포함해 3~6명이 접속해야 시작할 수 있어요." },
+  "baskin-31": { min: 2, max: Infinity, requirement: "베스킨라빈스31은 방장을 포함해 2명 이상 접속해야 시작할 수 있어요." },
+} satisfies Record<RoomGame["kind"], { min: number; max: number; requirement: string }>;
+
+/**
+ * 지원하는 게임 ID만 선택과 재경기 요청에서 허용한다.
+ * @example isGameId("baskin-31")
+ */
+const isGameId = (value: unknown): value is RoomGame["kind"] =>
+  typeof value === "string" && Object.hasOwn(playerLimits, value);
 
 /**
  * 방 생성·입장 직후에는 대기실이 첫 접속 확인을 보낼 동안만 임시로 표시한다.
@@ -292,7 +306,7 @@ export class RoomsService implements OnModuleDestroy {
       room.gameTimer = undefined;
       room.game = null;
     } else {
-      if ("nextDeadline" in game && !isPresent(viewer, Date.now())) {
+      if (game.kind !== "liar" && !isPresent(viewer, Date.now())) {
         throw new ForbiddenException("방에 다시 접속한 뒤 참여해 주세요.");
       }
       const deadline = "nextDeadline" in game ? game.nextDeadline : null;
@@ -408,7 +422,7 @@ export class RoomsService implements OnModuleDestroy {
 
   // 첫 판과 후속 판의 입력·접속 조건을 공통으로 검사하고 공개 가능한 참가자 정보만 게임에 전달한다.
   private prepareRound(room: Room, members: Membership[], input: unknown) {
-    if (!isGameInput(input) || (input.gameId !== "liar" && input.gameId !== "oddbid" && input.gameId !== "nunchi-number")) {
+    if (!isGameInput(input) || !isGameId(input.gameId)) {
       throw new BadRequestException("지원하는 게임을 선택해 주세요.");
     }
     requireCurrentRevision(room.gameRevision, input.expectedRevision);
@@ -416,13 +430,8 @@ export class RoomsService implements OnModuleDestroy {
       throw new ConflictException("이번 경기에서 선택한 게임으로 다음 판을 시작해 주세요.");
     }
     const players = members.map(({ participant: { id, nickname } }) => ({ id, nickname }));
-    if (input.gameId !== "liar" && (players.length < 3 || players.length > 6)) {
-      const name = input.gameId === "oddbid" ? "OddBid" : "눈치 넘버";
-      throw new ConflictException(`${name}는 방장을 포함해 3~6명이 접속해야 시작할 수 있어요.`);
-    }
-    if (players.length < 3) {
-      throw new ConflictException("방장을 포함해 3명 이상 접속해야 라이어 게임을 시작할 수 있어요.");
-    }
+    const limits = playerLimits[input.gameId];
+    if (players.length < limits.min || players.length > limits.max) throw new ConflictException(limits.requirement);
     if (members.some(member => member.checkingAccount || member.accountUnavailable)) {
       throw new ConflictException("참가자의 로그인 상태를 확인하고 있어요. 잠시 후 다시 시작해 주세요.");
     }
@@ -430,6 +439,7 @@ export class RoomsService implements OnModuleDestroy {
     const accounts = new Map(members.map(({ participant, account }) =>
       [participant.id, account && account.expiresAt > now ? account.userId : null]));
     switch (input.gameId) {
+      case "baskin-31": return { game: new Baskin31Game(players), accounts };
       case "nunchi-number": return { game: new NunchiNumberGame(players), accounts };
       case "oddbid": return { game: new OddBidGame(players), accounts };
       case "liar": return { game: new LiarGame(players, room.liarWordPool.draw()), accounts };

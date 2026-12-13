@@ -29,9 +29,10 @@ export const watchRoom = (roomId: string, onRoom: (room: Room) => void, onError:
       pending = true;
       try {
         const room = await requestRoom(`${path}/presence`, { method: "POST", headers, body, signal });
-        // 시간 제한이 있는 판은 마감과 순차 공개를 놓치지 않도록 자주 확인한다.
+        // 마감이나 짧은 차례가 있는 판은 숫자 공개와 다음 차례를 자주 확인한다.
         const game = room.game;
-        pollDelay = room.phase === "playing" && game && "endsAt" in game && game.stage !== "result" ? 750 : 2000;
+        pollDelay = room.phase === "playing" && game && game.stage !== "result" &&
+          ("endsAt" in game || game.kind === "baskin-31") ? 750 : 2000;
         if (!signal.aborted) onRoom(room);
       } catch (error) {
         if (signal.aborted) return;

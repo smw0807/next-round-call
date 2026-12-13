@@ -230,3 +230,16 @@ a { color: var(--accent); }
 .number-results li > span { text-align: right; }
 .number-results li b { color: var(--accent); font-size: .9rem; }
 .number-recap .room-details { margin-top: 12px; padding-top: 10px; }
+
+.count-turn { margin-top: 18px; }
+.count-turn-header { display: flex; gap: 20px; align-items: center; padding: 16px 18px; border-radius: 12px; background: #f2effc; }
+.count-turn-header h2, .count-turn > p, .count-history li { overflow-wrap: anywhere; }
+.count-turn-header p { margin-top: 4px; color: var(--muted); }
+.count-number { display: block; color: var(--accent); font-size: 2.75rem; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.count-turn > p { margin-top: 12px; }
+.count-choices { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.count-choices button { min-height: 44px; font-variant-numeric: tabular-nums; }
+.count-choices .count-losing-choice { color: #962d46; border-color: #b66578; }
+.count-history { list-style: none; padding: 0; margin: 0; }
+.count-history li { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.count-history strong { white-space: nowrap; font-variant-numeric: tabular-nums; }
