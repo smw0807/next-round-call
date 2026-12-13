@@ -17,9 +17,11 @@ const authErrorMessage = (code?: string, status?: number) => {
   return "인증 요청을 완료하지 못했어요. 입력한 정보와 연결 상태를 확인해 주세요.";
 };
 
-// 이메일 또는 Google로 인증한 후, 로그인하기 전에 보고 있던 방으로 돌아간다.
-const LoginPage = ({ searchParams }: { searchParams: Promise<{ next?: string | string[] }> }) => {
-  const next = safeReturnPath(use(searchParams).next);
+// 이메일 또는 Google로 인증한 뒤 요청을 시작한 화면으로 돌아간다.
+const LoginPage = ({ searchParams }: { searchParams: Promise<{ next?: string | string[]; reauth?: string | string[] }> }) => {
+  const params = use(searchParams);
+  const next = safeReturnPath(params.next);
+  const reauth = next === "/account/delete" && params.reauth === "1";
   const router = useRouter();
   const account = useAccount();
   const [signUp, setSignUp] = useState(false);
@@ -30,8 +32,8 @@ const LoginPage = ({ searchParams }: { searchParams: Promise<{ next?: string | s
   const [notice, setNotice] = useState("");
 
   useEffect(() => {
-    if (account) router.replace(next);
-  }, [account, next, router]);
+    if (account && !reauth) router.replace(next);
+  }, [account, next, reauth, router]);
 
   const submitEmail = async (event: FormEvent) => {
     event.preventDefault();
@@ -47,6 +49,8 @@ const LoginPage = ({ searchParams }: { searchParams: Promise<{ next?: string | s
         : await client.auth.signInWithPassword(credentials);
       if (result.error) {
         setError(authErrorMessage(result.error.code, result.error.status));
+      } else if (reauth && result.data.session) {
+        router.replace(next);
       } else if (!result.data.session && signUp) {
         setPassword("");
         setSignUp(false);
@@ -72,7 +76,10 @@ const LoginPage = ({ searchParams }: { searchParams: Promise<{ next?: string | s
         return;
       }
       const { error } = await client.auth.signInWithOAuth({
-        provider: "google", options: { redirectTo: prepareAuthRedirect(next) },
+        provider: "google", options: {
+          redirectTo: prepareAuthRedirect(next),
+          queryParams: reauth ? { prompt: "select_account" } : undefined,
+        },
       });
       if (error) throw error;
     } catch {
@@ -83,13 +90,13 @@ const LoginPage = ({ searchParams }: { searchParams: Promise<{ next?: string | s
 
   return (
     <main className="panel auth-panel">
-      <h1>{signUp ? "회원가입" : "로그인"}</h1>
-      <p className="intro">
+      <h1>{reauth ? "탈퇴할 계정 확인" : signUp ? "회원가입" : "로그인"}</h1>
+      {reauth ? <p className="intro">탈퇴할 계정으로 다시 로그인해 주세요. 로그인한 뒤 계정과 삭제할 내용을 다시 확인해요.</p> : <p className="intro">
         로그인하면 참여한 게임과 승패를 내 전적에 보관해요. 계정과 전적에 사용하는 정보는{" "}
         <Link href="/privacy">개인정보 처리방침</Link>에서 확인할 수 있어요.
-      </p>
+      </p>}
       {!authConfigured ? <p role="status">이 환경에서는 로그인 설정이 필요해요.</p>
-        : account === undefined || account ? <p role="status">계정을 확인하고 있어요…</p>
+        : account === undefined || (account && !reauth) ? <p role="status">계정을 확인하고 있어요…</p>
         : <>
           <button className="google-login" type="button" disabled={pending} onClick={loginWithGoogle}>Google로 로그인</button>
           <form className="email-form" onSubmit={submitEmail}>
@@ -106,11 +113,12 @@ const LoginPage = ({ searchParams }: { searchParams: Promise<{ next?: string | s
               {pending ? "잠시만요…" : signUp ? "이메일로 가입하기" : "이메일로 로그인"}
             </button>
           </form>
-          <button type="button" className="auth-switch" disabled={pending} onClick={() => {
+          {!reauth && <button type="button" className="auth-switch" disabled={pending} onClick={() => {
             setSignUp(!signUp); setPassword(""); setError(""); setNotice("");
-          }}>{signUp ? "기존 계정으로 로그인" : "이메일로 회원가입"}</button>
+          }}>{signUp ? "기존 계정으로 로그인" : "이메일로 회원가입"}</button>}
         </>}
-      <Link className="auth-back" href={next === "/history" ? "/" : next}>로그인 없이 계속하기</Link>
+      {reauth ? <Link className="auth-back" href="/account/delete">취소</Link>
+        : <Link className="auth-back" href={next.startsWith("/rooms/") ? next : "/"}>로그인 없이 계속하기</Link>}
     </main>
   );
 };

@@ -23,6 +23,11 @@ export class MatchHistoryRepository {
     await this.client.$executeRaw`SELECT public.record_match_results(${payload}::jsonb)`;
   }
 
+  // 본인 확인을 마친 계정을 삭제한다. FK와 방 연결 해제 트리거도 같은 트랜잭션에서 실행된다.
+  async withdrawAccount(userId: string) {
+    await this.client.$executeRaw`SELECT public.withdraw_account(${userId}::uuid)`;
+  }
+
   // 두 조회가 같은 시점의 본인 전적을 보도록 역할과 RLS 소유자를 이 트랜잭션 안에서만 설정한다.
   async readHistory(userId: string) {
     const where = { userId };

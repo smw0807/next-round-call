@@ -66,7 +66,8 @@ test("두 계정의 개인 전적을 격리하고 서버 재시작 후 경기당
       method: "POST", headers: { apikey: publicKey, "Content-Type": "application/json" }, body: JSON.stringify({ email, password }),
     });
     assert.equal(signedIn.status, 200);
-    accounts.push({ id, token: (await signedIn.json()).access_token });
+    const session = await signedIn.json();
+    accounts.push({ id, token: session.access_token, refreshToken: session.refresh_token });
   }
   // 앱은 Auth 관리자 키 없이 동작한다. 아직 DB 주소가 없으면 조회는 일시 실패하고 정산은 로컬에 보존한다.
   delete process.env.SUPABASE_SECRET_KEY;
@@ -367,10 +368,52 @@ test("두 계정의 개인 전적을 격리하고 서버 재시작 후 경기당
         { gameId: "baskin-31", played: 2, wins: won ? 2 : 0, losses: won ? 0 : 2 });
     }
   });
-  // 같은 경기의 한 계정이 저장 전에 탈퇴해도 나머지 사용자의 전적은 남는다.
-  const removed = await fetch(url + "/auth/v1/admin/users/" + accounts[1].id, { method: "DELETE", headers: adminHeaders });
-  assert.ok(removed.ok);
-  activeIds.delete(accounts[1].id);
+  await t.test("최근 로그인한 회원이 본인만 탈퇴하고 기존 방에는 게스트로 복귀할 수 있다", async withdrawalTest => {
+    const [other, former] = accounts;
+    const membership = { headers: { cookie: friend.headers.cookie } };
+    const roomPath = "/rooms/" + testRoomIds.at(-1);
+    const before = await request(membership, roomPath);
+    const withdraw = (token, accountId, confirmation = "탈퇴") => fetch(origin + "/me/account", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json", ...(token && { Authorization: "Bearer " + token }) },
+      body: JSON.stringify({ accountId, confirmation }),
+    });
+    assert.equal((await withdraw(undefined, former.id)).status, 401);
+    assert.equal((await withdraw(other.token, former.id)).status, 409);
+    assert.equal((await withdraw(former.token, former.id, "")).status, 400);
+    const roles = await db.$queryRaw`SELECT rolname FROM pg_roles
+      WHERE rolname IN ('anon', 'authenticated', 'service_role')
+        AND has_function_privilege(rolname, 'public.withdraw_account(uuid)', 'EXECUTE')`;
+    assert.deepEqual(roles, []);
+    for (const token of [null, other.token]) {
+      const rpc = await fetch(url + "/rest/v1/rpc/withdraw_account", {
+        method: "POST", body: JSON.stringify({ account_id: former.id }),
+        headers: { apikey: publicKey, "Content-Type": "application/json", ...(token && { Authorization: "Bearer " + token }) },
+      });
+      assert.ok([401, 403, 404].includes(rpc.status), "브라우저에서 탈퇴 함수 직접 호출 거절");
+    }
+    const expiredLogin = Date.now() + 11 * 60_000;
+    const clock = withdrawalTest.mock.method(Date, "now", () => expiredLogin);
+    try {
+      assert.equal((await withdraw(former.token, former.id)).status, 403);
+    } finally {
+      clock.mock.restore();
+    }
+
+    assert.ok(await db.accountMatchResult.count({ where: { userId: former.id } }) > 0);
+    assert.equal((await withdraw(former.token, former.id)).status, 204);
+    activeIds.delete(former.id);
+    assert.equal(await db.accountMatchResult.count({ where: { userId: former.id } }), 0);
+    const refresh = await fetch(url + "/auth/v1/token?grant_type=refresh_token", {
+      method: "POST", headers: { apikey: publicKey, "Content-Type": "application/json" },
+      body: JSON.stringify({ refresh_token: former.refreshToken }),
+    });
+    assert.ok([400, 401, 403].includes(refresh.status), "탈퇴한 계정의 로그인 갱신 거절");
+    const after = await request(membership, roomPath);
+    assert.ok(before.viewerId);
+    assert.equal(after.viewerId, before.viewerId);
+    assert.deepEqual(after.finalWinnerIds, before.finalWinnerIds);
+  });
   const revoked = await fetch(endpoint, { headers: { Authorization: "Bearer " + accounts[1].token } });
   assert.equal(revoked.status, 401);
   service.enqueue(rows.map(row => ({ ...row, matchNumber: 3 })));

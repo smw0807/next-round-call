@@ -69,7 +69,9 @@ const AuthCallbackPage = () => {
       <h1>로그인 확인</h1>
       {failed ? <>
         <p className="intro" role="alert">로그인을 마치지 못했어요. 이메일 가입을 확인했다면 이메일과 비밀번호로 로그인해 주세요.</p>
-        <Link href={`/login?next=${encodeURIComponent(returnPath)}`}>로그인 화면으로</Link>
+        <Link href={returnPath === "/account/delete"
+          ? "/login?next=/account/delete&reauth=1"
+          : `/login?next=${encodeURIComponent(returnPath)}`}>로그인 화면으로</Link>
       </> : <p className="intro" role="status">인증을 마치고 돌아가고 있어요…</p>}
     </main>
   );

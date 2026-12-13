@@ -219,6 +219,12 @@ a { color: var(--accent); }
 .email-form .feedback { margin-top: 12px; }
 .auth-switch { margin-top: 12px; width: 100%; }
 .auth-back { display: inline-block; margin-top: 22px; }
+.history-links { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; margin-top: 22px; }
+.delete-account-id { margin-bottom: 12px; overflow-wrap: anywhere; }
+.delete-account-id strong { display: block; }
+.delete-account-button { background: #a32342; border-color: #a32342; }
+.delete-account-button:hover:enabled { background: #831a34; }
+.delete-account-button:disabled { cursor: default; }
 .history-notice { color: var(--muted); margin: 8px 0; }
 .recent-matches { margin-top: 24px; }
 .recent-matches ol { list-style: none; margin: 8px 0 0; padding: 0; }

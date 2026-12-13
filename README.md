@@ -60,9 +60,11 @@
 
 로그인 전에도 `/privacy`에서 개인정보 처리방침을, `/privacy/requests`에서 열람·삭제 등 권리 행사 방법을 확인할 수 있습니다. 두 페이지의 [공개 문의 주소](apps/web/app/privacy/contact.ts)는 같은 값을 사용합니다. 이메일 링크는 이용자의 메일 앱을 엽니다.
 
+회원은 **내 전적 → 회원 탈퇴**에서 삭제할 계정을 확인하고 ‘탈퇴’를 입력해 직접 계정과 개인 전적을 영구 삭제할 수 있습니다. 마지막 이메일·Google 로그인에서 10분이 지났으면 다시 로그인합니다. 기존 방의 닉네임과 점수는 방 보관 기한까지 남고 같은 게스트 쿠키로 돌아갈 수 있습니다.
+
 서버는 마지막 활동 후 7일이 지난 방과 복귀할 방이 없는 게스트 식별자를 정리합니다. 미사용 식별자는 발급 후 24시간에 만료합니다. 방 만료는 계정 전적에 영향을 주지 않습니다. 요청자 본인을 확인한 뒤 전적만 삭제할 때는 관리자가 확인한 계정 UUID로 `public.erase_account_history(uuid)`를 호출합니다. 이 함수는 과거 경기의 재전송을 차단하며 새 경기는 계속 기록합니다. 탈퇴는 Supabase Auth 계정을 영구 삭제해 처리하고, 연결된 개인 전적과 DB에 저장된 방의 계정 연결을 함께 제거합니다.
 
-DB 연결 없이 실행한 적이 있으면 SQLite 미전송 대기열도 확인합니다. 전송에 성공하면 대기열은 자동으로 비워집니다. 오프라인 파일이 남아 있다면 API를 중지한 뒤 `node apps/api/scripts/erase-outbox.mjs <대기열파일> <계정UUID> <기준시각>`으로 해당 계정만 정리합니다. 전적만 삭제할 때는 DB의 `history_erasure_cutoffs.erased_through`를 UTC ISO 형식으로 전달하고, 탈퇴 시에는 `all`을 전달합니다. 이후 API를 다시 시작합니다.
+회원이 직접 탈퇴하면 API는 현재 사용하는 SQLite 미전송 대기열에서도 해당 계정의 기록을 정리합니다. 이전 서버에 분리 보관한 파일이나 이메일로 접수한 삭제 요청은 운영자가 처리합니다. 파일을 사용하는 API를 중지한 뒤 `node apps/api/scripts/erase-outbox.mjs <대기열파일> <계정UUID> <기준시각>`을 실행합니다. 전적만 삭제할 때는 DB의 `history_erasure_cutoffs.erased_through`를 UTC ISO 형식으로 전달하고, 탈퇴 시에는 `all`을 전달합니다. 이후 API를 다시 시작합니다.
 
 문의 메일은 종결 후 30일, 본인 확인 자료는 확인 직후 정리하는 기준입니다. 외부 메일함에는 앱에서 접근하지 않습니다. 일반 오류 로그와 백업의 운영 목표는 생성 후 7일이며 호스팅·백업 상품 선정 후 보유 설정과 복원 시 삭제 요청 재반영 절차를 확인합니다. 관리자 접속기록은 일반 오류 로그와 별도로 관리합니다. 운영자·보호책임자, 외부 보관 설정, 국외 이전 내역과 시행일은 정식 공개 전 [방침](apps/web/app/privacy/page.tsx)에 반영합니다.
 
@@ -83,7 +85,9 @@ Next.js는 화면과 초대 링크를 제공하고 NestJS가 방·참가자·게
 3. Authentication의 Email 공급자와 가입 허용 여부를 설정합니다. URL Configuration의 Site URL은 실제 웹 주소로, Redirect URLs에는 웹의 `/auth/callback` 주소를 등록합니다. 로컬 개발 예시는 `http://127.0.0.1:3000/auth/callback`입니다. 실제 사용하는 호스트와 포트를 맞춥니다.
 4. Google Cloud의 **Google Auth Platform → 클라이언트**에서 Supabase의 Google 공급자에 설정한 것과 같은 클라이언트 ID를 엽니다. **승인된 리디렉션 URI**에 이 프로젝트의 주소 `https://awyjiczxswxooovmhhhi.supabase.co/auth/v1/callback`을 등록합니다. Google이 `redirect_uri_mismatch`를 표시하면 이 항목이 요청의 콜백과 정확히 같은지 확인합니다. Supabase는 인증을 마친 뒤 3단계에서 등록한 웹의 `/auth/callback`으로 사용자를 보냅니다. [Supabase Google 로그인 가이드](https://supabase.com/docs/guides/auth/social-sign-in/auth-google)
 
-새 API 실행 전에 [방·게스트 보유 기간](supabase/migrations/20261214000100_room_retention.sql)과 [탈퇴·전적 삭제](supabase/migrations/20261214000200_account_erasure.sql) 마이그레이션까지 순서대로 적용합니다. API용 DB 계정을 따로 만들었다면 방·게스트 테이블의 조회·쓰기·삭제와 `room_guest_sessions` 조회를 허용하는 권한 및 RLS 정책, `public.valid_room_members(jsonb)`와 `public.active_guest_session(text)` 실행 권한을 설정합니다. 개인 전적 조회에는 `authenticated` 역할 전환, 정산에는 `public.record_match_results(jsonb)` 실행 권한이 필요합니다. 전적 삭제 함수는 운영자 전용입니다.
+새 API 실행 전에 [방·게스트 보유 기간](supabase/migrations/20261214000100_room_retention.sql), [탈퇴·전적 삭제](supabase/migrations/20261214000200_account_erasure.sql), [회원 직접 탈퇴](supabase/migrations/20261214000300_self_service_withdrawal.sql) 마이그레이션을 순서대로 적용합니다. 이전 두 파일을 이미 적용했다면 마지막 파일만 실행합니다.
+
+API용 DB 계정을 따로 만들었다면 방·게스트 테이블의 조회·쓰기·삭제와 `room_guest_sessions` 조회를 허용하는 권한 및 RLS 정책, `public.valid_room_members(jsonb)`와 `public.active_guest_session(text)` 실행 권한을 설정합니다. 개인 전적 조회에는 `authenticated` 역할 전환, 정산에는 `public.record_match_results(jsonb)` 실행 권한이 필요합니다. 회원 탈퇴는 서버 DB 역할에만 `GRANT EXECUTE ON FUNCTION public.withdraw_account(uuid) TO <API용_DB_역할>`을 적용합니다. 전적만 지우는 `public.erase_account_history(uuid)`는 운영자 전용입니다.
 
 DB 연결 모드에서는 확정된 방 점수와 로그인 참가자의 개인 전적을 한 트랜잭션으로 반영합니다. 이전 버전이나 로컬 메모리 모드에서 대기 중인 개인 전적은 기존 `HISTORY_OUTBOX_PATH`의 SQLite 파일을 다시 열어 전송합니다. 기본 파일은 `apps/api/.data/history-outbox.sqlite`입니다. 진행 상태 저장을 도입하기 전 버전으로 시작한 판은 마지막 행동을 복구할 수 없습니다. 업데이트 때는 해당 판을 먼저 끝내세요. 기존 DB 방과 확정 점수는 이어집니다.
 
