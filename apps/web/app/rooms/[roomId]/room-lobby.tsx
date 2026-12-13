@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { NicknameForm } from "../../nickname-form";
+import { GameRulesGuide } from "../../game-rules-guide";
 import { useAccount } from "../../auth/account-provider";
 import { enterRoom, RoomApiError, type Room } from "../../room-api";
 import { GamePicker } from "./game-picker";
@@ -188,7 +189,10 @@ const LobbyForAccount = ({ roomId, signedIn }: { roomId: string; signedIn: boole
   const { game, previousResult } = room;
   return (
     <main className="panel">
-      <h1 aria-live="polite">{finished ? "최종 결과" : waiting ? "대기실" : room.matchGameId ? gameOptions[room.matchGameId].title : "게임 선택"}</h1>
+      <div className="panel-heading">
+        <h1 aria-live="polite">{finished ? "최종 결과" : waiting ? "대기실" : room.matchGameId ? gameOptions[room.matchGameId].title : "게임 선택"}</h1>
+        {waiting && <GameRulesGuide />}
+      </div>
       {signedIn && room.historyNotice && <p className="history-notice" role="status">{room.historyNotice}</p>}
       {(!waiting || !isHost) && <p className="room-target">{room.matchNumber}번째 경기 · 목표 점수 <strong>{room.targetScore}점</strong></p>}
       {waiting && <>

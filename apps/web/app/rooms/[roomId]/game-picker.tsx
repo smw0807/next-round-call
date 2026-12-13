@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { parseTargetScore, type GameId, type Room } from "../../room-api";
-import { gameOptions } from "./game-options";
+import { formatPlayerCount, gameOptions } from "./game-options";
 import { useGameMutation } from "./use-game-mutation";
 
 // 첫 판과 새 경기에서는 게임을 고르고, 한 경기를 이어가는 동안은 같은 게임의 다음 판을 연다.
@@ -60,7 +60,7 @@ export const GamePicker = ({ room, onRoom }: { room: Room; onRoom: (room: Room) 
               <label className="game-option" key={game.id}>
                 <input type="radio" name="game" value={game.id} checked={selectedId === game.id}
                   onChange={() => setSelectedId(game.id)} required />
-                <span><strong>{game.title}</strong><small>{game.maximumPlayers ? `${game.minimumPlayers}~${game.maximumPlayers}명` : `${game.minimumPlayers}명 이상`}</small><span>{game.description}</span></span>
+                <span><strong>{game.title}</strong><small>{formatPlayerCount(game)}</small><span>{game.description}</span></span>
               </label>
             ))}
           </fieldset>
