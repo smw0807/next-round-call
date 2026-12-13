@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { privacyEmail } from "../contact";
+import { privacyEmail, privacyOfficer } from "../contact";
 import styles from "../privacy.module.css";
 
 export const metadata: Metadata = { title: "개인정보 권리 행사 안내 | 다음판 콜?" };
@@ -25,7 +25,8 @@ const PrivacyRequestsPage = () => (
         <li>아래 주소로 보내면 담당자가 요청 대상과 본인 여부를 확인한 뒤 처리 결과 또는 제한 사유를 회신합니다.
           대리인이 요청하면 대리 권한 확인 절차를 안내합니다.</li>
       </ol>
-      <p><a href={`mailto:${privacyEmail}?subject=${encodeURIComponent("다음판 콜? 개인정보 권리 행사 요청")}`}>{privacyEmail}</a></p>
+      <p>접수 담당은 개인정보 보호책임자 {privacyOfficer}입니다.{" "}
+        <a href={`mailto:${privacyEmail}?subject=${encodeURIComponent("다음판 콜? 개인정보 권리 행사 요청")}`}>{privacyEmail}</a></p>
       <p className={styles.notice}>비밀번호, 이메일 인증 링크, 쿠키 값은 보내지 마세요. 닉네임만으로 본인을 확인하기 어려우면 필요한 정보를 따로 안내합니다.</p>
     </section>
 
