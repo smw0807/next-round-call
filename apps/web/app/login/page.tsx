@@ -84,7 +84,10 @@ const LoginPage = ({ searchParams }: { searchParams: Promise<{ next?: string | s
   return (
     <main className="panel auth-panel">
       <h1>{signUp ? "회원가입" : "로그인"}</h1>
-      <p className="intro">로그인하면 참여한 게임과 승패를 내 전적에 보관해요.</p>
+      <p className="intro">
+        로그인하면 참여한 게임과 승패를 내 전적에 보관해요. 계정과 전적에 사용하는 정보는{" "}
+        <Link href="/privacy">개인정보 처리방침</Link>에서 확인할 수 있어요.
+      </p>
       {!authConfigured ? <p role="status">이 환경에서는 로그인 설정이 필요해요.</p>
         : account === undefined || account ? <p role="status">계정을 확인하고 있어요…</p>
         : <>

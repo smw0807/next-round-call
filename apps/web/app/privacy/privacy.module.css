@@ -1,0 +1,16 @@
+.document {
+  width: min(45rem, calc(100% - 32px));
+  margin-block: clamp(24px, 5vw, 64px);
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.document h2 { margin-bottom: 8px; }
+.document section { margin-top: 24px; border-top: 1px solid var(--line); padding-top: 20px; }
+.document p + p { margin-top: 10px; }
+.document ul, .document ol { margin: 8px 0; padding-inline-start: 1.4rem; }
+.document li + li { margin-top: 8px; }
+.document :is(dt, strong) { font-weight: 700; }
+.document dt { margin-top: 12px; }
+.document dd, .document dl { margin: 0; }
+.intro { margin-top: 8px; color: var(--muted); }
+.notice { background: var(--canvas); border-radius: 10px; padding: 12px 16px; font-size: .92rem; }
