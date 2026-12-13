@@ -40,11 +40,11 @@ const createExpeditionDeck = (): Card[] => {
 
 export class OneMoreCardGame {
   readonly kind = "one-more-card";
-  readonly roundId = randomUUID();
+  readonly roundId: string;
   private readonly explorers: Explorer[];
-  private readonly choices = new Map<string, Choice>();
-  private readonly gains = new Map<string, number>();
-  private readonly expeditions: Expedition[] = [];
+  private readonly choices: Map<string, Choice>;
+  private readonly gains: Map<string, number>;
+  private readonly expeditions: Expedition[];
   private deck: readonly Card[] = [];
   private expeditionNumber = 0;
   private cardNumber = 0;
@@ -54,9 +54,43 @@ export class OneMoreCardGame {
     pointsByParticipantId: ReadonlyMap<string, number>;
   } | null = null;
 
-  constructor(private readonly players: Player[], private readonly createDeck: () => readonly Card[] = createExpeditionDeck) {
-    this.explorers = players.map(({ id }) => ({ playerId: id, banked: 0, carrying: 0, exploring: true }));
-    this.startExpedition();
+  constructor(private readonly players: Player[], private readonly createDeck: () => readonly Card[] = createExpeditionDeck,
+      saved?: ReturnType<OneMoreCardGame["persist"]>) {
+    this.roundId = saved?.roundId ?? randomUUID();
+    this.explorers = saved ? saved.explorers.map(row => ({ ...row }))
+      : players.map(({ id }) => ({ playerId: id, banked: 0, carrying: 0, exploring: true }));
+    this.choices = new Map(saved?.choices);
+    this.gains = new Map(saved?.gains);
+    this.expeditions = saved ? [...saved.expeditions] : [];
+    if (saved) {
+      this.deck = saved.deck;
+      this.cardNumber = saved.cardNumber;
+      this.expeditionNumber = saved.expeditionNumber;
+      if (saved.finishedAt) this.finishRound(saved.finishedAt);
+    } else {
+      this.startExpedition();
+    }
+  }
+
+  // 다음 공개 카드와 미결 선택은 같은 탐험을 이어가기 위한 서버 저장 상태에만 포함한다.
+  persist() {
+    return {
+      kind: this.kind, roundId: this.roundId, players: this.players, explorers: this.explorers,
+      choices: [...this.choices], gains: [...this.gains], expeditions: this.expeditions,
+      deck: this.deck, expeditionNumber: this.expeditionNumber, cardNumber: this.cardNumber,
+      finishedAt: this.outcome?.finishedAt ?? null,
+    } as const;
+  }
+
+  // 진행 중인 탐험의 덱은 다시 섞지 않고 다음 탐험을 시작할 때 새 덱을 뽑는다.
+  static restore(saved: ReturnType<OneMoreCardGame["persist"]>) {
+    if (!saved.roundId || !Number.isInteger(saved.cardNumber) || saved.cardNumber < 1 || saved.cardNumber > saved.deck.length ||
+        !Number.isInteger(saved.expeditionNumber) || saved.expeditionNumber < 1 || saved.expeditionNumber > expeditionCount ||
+        saved.expeditions.length !== saved.expeditionNumber - (saved.finishedAt ? 0 : 1) ||
+        saved.explorers.length !== saved.players.length || !Array.isArray(saved.choices) || !Array.isArray(saved.gains)) {
+      throw new Error("저장된 카드 탐험의 진행 상태를 확인할 수 없습니다.");
+    }
+    return new OneMoreCardGame(saved.players, createExpeditionDeck, saved);
   }
 
   get stage(): "choosing" | "result" { return this.outcome ? "result" : "choosing"; }
@@ -139,12 +173,17 @@ export class OneMoreCardGame {
       this.startExpedition();
       return;
     }
+    this.finishRound(new Date().toISOString());
+  }
+
+  // 마지막 탐험에서 확정한 잔액과 종료 시각으로 득점 결과를 구성한다.
+  private finishRound(finishedAt: string) {
     const highest = Math.max(...this.explorers.map(row => row.banked));
     const standings = this.explorers.map(({ playerId, banked }) =>
       ({ playerId, gems: banked, awarded: banked === highest })).sort((a, b) => b.gems - a.gems);
     this.outcome = {
       result: { kind: this.kind, roundId: this.roundId, players: this.players, expeditions: this.expeditions, standings },
-      finishedAt: new Date().toISOString(),
+      finishedAt,
       pointsByParticipantId: new Map(standings.filter(row => row.awarded).map(row => [row.playerId, 1])),
     };
   }

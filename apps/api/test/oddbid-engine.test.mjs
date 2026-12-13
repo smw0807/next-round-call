@@ -116,3 +116,51 @@ test("잔액이 달라도 총점이 같으면 전원 공동 1위로 정산한다
   assert.deepEqual(standings.map(row => [row.rank, row.total]), [[1, 100], [1, 100], [1, 100]]);
   assert.deepEqual([...set.completedRound.pointsByParticipantId.values()], [1, 1, 1]);
 });
+
+test("경매 복원은 같은 비밀 임무와 최고 입찰자를 유지하고 지난 마감의 낙찰·득점을 한 번만 확정한다", t => {
+  const start = Date.now();
+  let now = start;
+  t.mock.method(Date, "now", () => now);
+  let game = new OddBidGame(players);
+  const viewers = [...players.map(player => player.id), "관전자"];
+  const restore = () => {
+    const before = viewers.map(id => game.snapshot(id));
+    const previous = game.completedRound;
+    const state = JSON.parse(JSON.stringify(game.persist()));
+    game = OddBidGame.restore(state);
+    assert.deepEqual(viewers.map(id => game.snapshot(id)), before);
+    assert.deepEqual(game.completedRound, previous);
+  };
+  const first = game.snapshot("가");
+  const offer = (id, amount) => game.act(id, { type: "bid", amount, auctionId: first.auctionId });
+  offer("가", 10);
+  offer("나", 15);
+  restore();
+  assert.throws(() => offer("나", 20), /최고 입찰자/);
+  assert.equal(game.snapshot("관전자").myMission, null);
+  offer("가", 20);
+  now = first.endsAt;
+  game.advance(now);
+  restore();
+  assert.equal(game.snapshot("가").players[0].coins, 80);
+  assert.equal(game.advance(now), false);
+  const plannedItems = game.persist().lots.map(lot => lot.id);
+  now += 4_000;
+  game.advance(now);
+  restore();
+  assert.throws(() => offer("다", 25), /물건이 바뀌었어요/);
+  now += 200_000;
+  game.advance(now);
+  restore();
+  const final = game.snapshot("관전자");
+  assert.deepEqual(final.lotResults.map(lot => lot.item.id), plannedItems);
+  assert.deepEqual(final.players.map(player => player.coins), [80, 100, 100]);
+  assert.equal(game.completedRound.finishedAt, new Date(start + 145_000).toISOString());
+  assert.equal(game.advance(now), false);
+});
+
+test("진행 중인 경매에 마감이나 유효한 출품 순서가 없으면 복원을 거절한다", () => {
+  const state = new OddBidGame(players).persist();
+  assert.throws(() => OddBidGame.restore({ ...state, deadline: null }));
+  assert.throws(() => OddBidGame.restore({ ...state, lotIndex: -1 }));
+});

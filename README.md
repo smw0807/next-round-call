@@ -64,7 +64,7 @@ apps/
   api/  NestJS API 서버
 ```
 
-Next.js는 화면과 초대 링크를 제공하고 NestJS가 방·참가자·게스트 세션을 관리합니다. 대기실은 약 2초마다 참가자 목록과 방 순위를 갱신합니다. DB를 연결하면 API를 재시작해도 같은 초대 링크와 게스트 쿠키로 방과 점수를 이어갑니다. 진행 중이던 판은 득점 없이 중단되고 방장이 다음 판을 열 수 있습니다. DB 주소가 없는 로컬 실행에서는 방과 세션을 메모리에 보관합니다.
+Next.js는 화면과 초대 링크를 제공하고 NestJS가 방·참가자·게스트 세션을 관리합니다. 대기실은 약 2초마다 참가자 목록과 방 순위를 갱신합니다. DB를 연결하면 API를 재시작해도 같은 초대 링크와 게스트 쿠키로 진행 중이던 다섯 미니게임의 같은 판과 점수를 이어갑니다. OddBid와 눈치 넘버에서는 서버가 꺼져 있던 시간도 마감에 포함됩니다. DB 주소가 없는 로컬 실행에서는 방과 세션을 메모리에 보관합니다.
 
 ## Supabase 프로젝트 연결
 
@@ -75,7 +75,7 @@ Next.js는 화면과 초대 링크를 제공하고 NestJS가 방·참가자·게
 
 API용 DB 계정을 따로 만들었다면 서버 전용 방·게스트 테이블에 대한 RLS 정책과 읽기·쓰기 권한, `public.valid_room_members(jsonb)` 실행 권한을 설정합니다. 개인 전적 조회에는 `authenticated` 역할 전환, 정산에는 `public.record_match_results(jsonb)` 실행 권한이 필요합니다.
 
-DB 연결 모드에서는 확정된 방 점수와 로그인 참가자의 개인 전적을 한 트랜잭션으로 반영합니다. 이전 버전이나 로컬 메모리 모드에서 대기 중인 개인 전적은 기존 `HISTORY_OUTBOX_PATH`의 SQLite 파일을 다시 열어 전송합니다. 기본 파일은 `apps/api/.data/history-outbox.sqlite`입니다. 이전 메모리 방은 첫 업그레이드 때 종료되므로 진행 중인 경기가 끝난 뒤 전환하세요.
+DB 연결 모드에서는 확정된 방 점수와 로그인 참가자의 개인 전적을 한 트랜잭션으로 반영합니다. 이전 버전이나 로컬 메모리 모드에서 대기 중인 개인 전적은 기존 `HISTORY_OUTBOX_PATH`의 SQLite 파일을 다시 열어 전송합니다. 기본 파일은 `apps/api/.data/history-outbox.sqlite`입니다. 진행 상태 저장을 도입하기 전 버전으로 시작한 판은 마지막 행동을 복구할 수 없습니다. 업데이트 때는 해당 판을 먼저 끝내세요. 기존 DB 방과 확정 점수는 이어집니다.
 
 ## 로컬 실행
 
@@ -91,7 +91,7 @@ pnpm dev
 - 한 앱만 실행: `pnpm dev:web` 또는 `pnpm dev:api`
 - 검증: `pnpm typecheck` 및 `pnpm build`
 - 방 API 통합 테스트: `pnpm --filter @next-round-call/api test`
-- 재시작과 점수 복원 검증: 마이그레이션을 적용한 검증용 DB 주소를 `ROOM_TEST_DATABASE_URL`로 설정하고 `pnpm --filter @next-round-call/api test:room-persistence`를 실행합니다. 테스트는 자체 API 프로세스와 게스트 방을 생성한 뒤 정리합니다.
+- 재시작과 점수 복원 검증: 마이그레이션을 적용하고 다른 API가 사용하지 않는 검증용 DB 주소를 `ROOM_TEST_DATABASE_URL`로 설정하고 `pnpm --filter @next-round-call/api test:room-persistence`를 실행합니다. 테스트는 다섯 게임에서 행동을 제출하고 API를 강제 종료한 뒤, 다음 행동·비공개 정보·무접속 마감·중복 정산을 확인합니다. 검증에 사용한 방과 세션은 종료 시 정리합니다.
 
 Docker에서 로컬 Auth와 Postgres를 검증하려면 저장소 루트에서 `npx supabase start`를 실행합니다. `npx supabase status`에 표시되는 로컬 API URL, 공개 키, 비밀 키, DB URL을 각각 `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY`, `DATABASE_URL` 셸 환경 변수에 설정하고 `pnpm --filter @next-round-call/api test:supabase`를 실행합니다. 비밀 키는 이 테스트의 임시 계정 생성·삭제에 사용합니다. 테스트는 실제 로컬 Auth와 Postgres에서 계정별 격리, 정산 재시도·재시작 복구, 최근 경기와 전체 집계를 확인합니다.
 

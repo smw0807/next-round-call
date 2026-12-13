@@ -50,6 +50,17 @@ export class RoomStorage implements OnModuleDestroy {
     return this.access(client => client.storedRoom.findUnique({ where: { id }, select: { version: true, state: true } }));
   }
 
+  // 부팅 시 접속자가 없어도 마감을 진행해야 하는 방만 찾는다. 과거 형식과 이미 정산한 판은 제외한다.
+  async pendingTimedRooms(): Promise<string[]> {
+    const rows = await this.access(client => client.$queryRaw<{ id: string }[]>`
+      SELECT id FROM public.stored_rooms
+      WHERE state::jsonb ->> 'format' = '2'
+        AND state::jsonb -> 'game' ->> 'kind' IN ('oddbid', 'nunchi-number')
+        AND state::jsonb -> 'game' ->> 'roundId' IS DISTINCT FROM state::jsonb -> 'previousResult' ->> 'roundId'
+    `);
+    return rows.map(row => row.id);
+  }
+
   // 중복 생성과 오래된 덮어쓰기를 거절하고, 경기 종료 시 방 점수와 개인 전적을 함께 커밋한다.
   async save(id: string, expectedVersion: number | null, state: string, results: readonly HistoryRow[] = []): Promise<number> {
     const version = (expectedVersion ?? 0) + 1;

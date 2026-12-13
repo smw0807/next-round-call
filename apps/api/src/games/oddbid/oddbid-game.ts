@@ -21,6 +21,12 @@ type Standing = {
   total: number;
 };
 export type CompletedOddBidRound = { kind: "oddbid"; roundId: string; standings: Standing[] };
+type Bid = { playerId: string; amount: number };
+type StoredOddBid = {
+  kind: "oddbid"; roundId: string; players: Bidder[]; lots: AuctionItem[];
+  lotResults: LotResult[]; lotIndex: number; auctionId: string; deadline: number | null;
+  bidHistory: Bid[]; outcome: { standings: Standing[]; finishedAt: string } | null;
+};
 
 /**
  * 원본 목록을 보존하면서 중복 없이 원하는 개수만큼 추첨한다.
@@ -44,16 +50,16 @@ export const scoreMission = (mission: Mission, items: AuctionItem[], coins: numb
 
 export class OddBidGame {
   readonly kind = "oddbid";
-  readonly roundId = randomUUID();
-  private readonly lots = drawDistinct(auctionItems, lotCount);
+  readonly roundId: string;
+  private readonly lots: AuctionItem[];
   private readonly players: Bidder[];
   private readonly lotResults: LotResult[] = [];
   private lotIndex = 0;
-  private auctionId = randomUUID();
-  private deadline: number | null = Date.now() + biddingMs;
+  private auctionId: string;
+  private deadline: number | null;
   private highestBid = 0;
   private leader: Bidder | null = null;
-  private bidHistory: { playerId: string; amount: number }[] = [];
+  private bidHistory: Bid[] = [];
   private outcome: {
     result: CompletedOddBidRound;
     finishedAt: string;
@@ -61,9 +67,53 @@ export class OddBidGame {
   } | null = null;
 
   // 출품 순서와 별도로 비밀 임무를 추첨하며 한 세트 동안 같은 자리를 유지한다.
-  constructor(participants: Participant[]) {
-    const missions = drawDistinct(auctionMissions, participants.length);
-    this.players = participants.map(({ id, nickname }, index) => ({ id, nickname, coins: 100, mission: missions[index] }));
+  constructor(source: Participant[] | StoredOddBid) {
+    if (Array.isArray(source)) {
+      this.roundId = randomUUID();
+      this.auctionId = randomUUID();
+      this.deadline = Date.now() + biddingMs;
+      this.lots = drawDistinct(auctionItems, lotCount);
+      const missions = drawDistinct(auctionMissions, source.length);
+      this.players = source.map(({ id, nickname }, index) => ({ id, nickname, coins: 100, mission: missions[index] }));
+      return;
+    }
+    this.roundId = source.roundId;
+    this.auctionId = source.auctionId;
+    this.deadline = source.deadline;
+    this.lots = source.lots;
+    this.players = source.players;
+    this.lotResults = source.lotResults;
+    this.lotIndex = source.lotIndex;
+    this.bidHistory = source.bidHistory;
+    const highest = this.bidHistory[0];
+    if (highest) {
+      const leader = this.players.find(player => player.id === highest.playerId);
+      if (!leader) throw new Error("저장된 최고 입찰자를 확인할 수 없습니다.");
+      this.highestBid = highest.amount;
+      this.leader = leader;
+    }
+    if (source.outcome) this.recordResult(source.outcome.standings, source.outcome.finishedAt);
+  }
+
+  // 개인별 임무, 아직 공개하지 않은 물건, 입찰 마감을 서버 전용 저장 문서에 담는다.
+  persist(): StoredOddBid {
+    return {
+      kind: this.kind, roundId: this.roundId, players: this.players, lots: this.lots,
+      lotResults: this.lotResults, lotIndex: this.lotIndex, auctionId: this.auctionId,
+      deadline: this.deadline, bidHistory: this.bidHistory,
+      outcome: this.outcome && { standings: this.outcome.result.standings, finishedAt: this.outcome.finishedAt },
+    };
+  }
+
+  // 정산된 물건 수와 다음 마감이 일치하는지 확인한 후, 다시 추첨하지 않고 같은 경매를 복원한다.
+  static restore(state: StoredOddBid): OddBidGame {
+    if (state.kind !== "oddbid" || !state.roundId || !state.auctionId || state.lots.length !== lotCount ||
+        !Number.isInteger(state.lotIndex) || state.lotIndex < 0 || state.lotIndex >= lotCount ||
+        ![state.lotIndex, state.lotIndex + 1].includes(state.lotResults.length) ||
+        (state.outcome ? state.deadline !== null || state.lotResults.length !== lotCount : !Number.isSafeInteger(state.deadline))) {
+      throw new Error("저장된 경매 진행 상태를 확인할 수 없습니다.");
+    }
+    return new OddBidGame(state);
   }
 
   get stage(): "auction" | "reveal" | "result" {
@@ -153,9 +203,14 @@ export class OddBidGame {
       const previous = standings[index - 1];
       row.rank = previous?.total === row.total ? previous.rank : index + 1;
     });
+    this.recordResult(standings, new Date(deadline).toISOString());
+  }
+
+  // 확정된 경매 순위에서 공동 1위의 방 승점을 구성한다.
+  private recordResult(standings: Standing[], finishedAt: string) {
     this.outcome = {
       result: { kind: this.kind, roundId: this.roundId, standings },
-      finishedAt: new Date(deadline).toISOString(),
+      finishedAt,
       pointsByParticipantId: new Map(standings.filter(row => row.rank === 1).map(row => [row.playerId, 1])),
     };
   }

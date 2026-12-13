@@ -22,8 +22,8 @@ export type CompletedLiarRound = Result & {
  * @example readText("  반짝이는 물건  ", 80, "힌트")
  */
 const readText = (input: unknown, limit: number, label: string): string => {
-  if (typeof input !== "string" || /[\p{Cc}\u2028\u2029]/u.test(input)) {
-    throw new BadRequestException(`${label} 입력에는 한 줄의 텍스트가 필요해요.`);
+  if (typeof input !== "string" || /[\p{Cc}\p{Cs}\u2028\u2029]/u.test(input)) {
+    throw new BadRequestException(`${label} 입력에는 표시 가능한 한 줄의 텍스트가 필요해요.`);
   }
   const text = input.normalize("NFC").trim();
   if (!text || [...text].length > limit) {
@@ -34,15 +34,38 @@ const readText = (input: unknown, limit: number, label: string): string => {
 
 export class LiarGame {
   readonly kind = "liar";
-  readonly roundId = randomUUID();
+  readonly roundId: string;
   private readonly liar: Player;
-  private readonly clues: Clue[] = [];
-  private readonly votes = new Map<string, string>();
-  private outcome: { result: Result; finishedAt: string } | null = null;
+  private readonly clues: Clue[];
+  private readonly votes: Map<string, string>;
+  private outcome: { result: Result; finishedAt: string } | null;
 
   // 역할과 제시어는 서버가 정하고 라운드가 끝날 때까지 바꾸지 않는다.
-  constructor(private readonly players: Player[], private readonly prompt: LiarPrompt) {
-    this.liar = players[randomInt(players.length)];
+  constructor(private readonly players: Player[], private readonly prompt: LiarPrompt, saved?: ReturnType<LiarGame["persist"]>) {
+    this.roundId = saved?.roundId ?? randomUUID();
+    const liar = saved ? players.find(player => player.id === saved.liarId) : players[randomInt(players.length)];
+    if (!liar) throw new Error("라이어가 이번 판의 참가 명단에 없습니다.");
+    this.liar = liar;
+    this.clues = saved ? [...saved.clues] : [];
+    this.votes = new Map(saved?.votes);
+    this.outcome = saved?.outcome ?? null;
+  }
+
+  // 서버 저장용으로 역할과 개인 투표까지 기록한다. 참가자 응답은 snapshot에서 만든다.
+  persist() {
+    return {
+      kind: this.kind, roundId: this.roundId, players: this.players, prompt: this.prompt, liarId: this.liar.id,
+      clues: this.clues, votes: [...this.votes], outcome: this.outcome,
+    } as const;
+  }
+
+  // 기존 명단에서 라이어를 찾아 같은 역할과 차례로 돌아간다.
+  static restore(saved: ReturnType<LiarGame["persist"]>) {
+    if (!saved.roundId || !saved.prompt.word || saved.clues.some((clue, index) => clue.playerId !== saved.players[index]?.id) ||
+        !Array.isArray(saved.votes) || (saved.votes.length > 0 && saved.clues.length !== saved.players.length)) {
+      throw new Error("저장된 라이어 게임의 차례를 확인할 수 없습니다.");
+    }
+    return new LiarGame(saved.players, saved.prompt, saved);
   }
 
   // 제출 기록으로 현재 단계를 결정해 마지막 제출과 단계 전환이 어긋나지 않게 한다.
