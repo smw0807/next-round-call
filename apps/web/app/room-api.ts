@@ -4,9 +4,10 @@ import { isPositiveInteger, isRecord } from "./api-values";
 import { isOddBidGame, isOddBidResult, type OddBidGame, type OddBidResult } from "./oddbid-api";
 import { isNunchiNumberGame, isNunchiNumberResult, type NunchiNumberGame, type NunchiNumberResult } from "./nunchi-number-api";
 import { isBaskin31Game, isBaskin31Result, type Baskin31Game, type Baskin31Result } from "./baskin-31-api";
+import { isOneMoreCardGame, isOneMoreCardResult, type OneMoreCardGame, type OneMoreCardResult } from "./one-more-card-api";
 
 export type Participant = { id: string; nickname: string; isHost: boolean };
-export type GameId = "liar" | "oddbid" | "nunchi-number" | "baskin-31";
+export type GameId = "liar" | "oddbid" | "nunchi-number" | "baskin-31" | "one-more-card";
 type LeaderboardEntry = { id: string; nickname: string; memberNumber: number; score: number; rank: number };
 type MatchResult = {
   matchNumber: number;
@@ -50,8 +51,8 @@ export type Room = {
   participants: Participant[];
   leaderboard: LeaderboardEntry[];
   gameRevision: number;
-  game: LiarGame | OddBidGame | NunchiNumberGame | Baskin31Game | null;
-  previousResult: PreviousLiarResult | OddBidResult | NunchiNumberResult | Baskin31Result | null;
+  game: LiarGame | OddBidGame | NunchiNumberGame | Baskin31Game | OneMoreCardGame | null;
+  previousResult: PreviousLiarResult | OddBidResult | NunchiNumberResult | Baskin31Result | OneMoreCardResult | null;
   historyNotice: string | null;
 };
 
@@ -100,7 +101,7 @@ const isLeaderboard = (value: unknown): value is LeaderboardEntry[] =>
  * @example isGameId(result.gameId)
  */
 const isGameId = (value: unknown): value is GameId =>
-  value === "liar" || value === "oddbid" || value === "nunchi-number" || value === "baskin-31";
+  value === "liar" || value === "oddbid" || value === "nunchi-number" || value === "baskin-31" || value === "one-more-card";
 
 /**
  * 종료된 방의 승자 ID가 순위표의 참가자와 모두 연결되는지 확인한다.
@@ -218,10 +219,11 @@ export const requestRoom = async (path: string, options: RequestInit): Promise<R
       !Array.isArray(body.matchHistory) || !body.matchHistory.every(isMatchResult) ||
       typeof body.gameRevision !== "number" || !Number.isSafeInteger(body.gameRevision) || body.gameRevision < 0 ||
       (body.game !== null && !isLiarGame(body.game) && !isOddBidGame(body.game) &&
-        !isNunchiNumberGame(body.game) && !isBaskin31Game(body.game)) ||
+        !isNunchiNumberGame(body.game) && !isBaskin31Game(body.game) && !isOneMoreCardGame(body.game)) ||
       (body.historyNotice != null && typeof body.historyNotice !== "string") ||
       (body.previousResult !== null && !isPreviousLiarResult(body.previousResult) &&
-        !isOddBidResult(body.previousResult) && !isNunchiNumberResult(body.previousResult) && !isBaskin31Result(body.previousResult))) {
+        !isOddBidResult(body.previousResult) && !isNunchiNumberResult(body.previousResult) &&
+        !isBaskin31Result(body.previousResult) && !isOneMoreCardResult(body.previousResult))) {
     throw new Error("방 정보를 읽을 수 없어요. 잠시 후 다시 시도해 주세요.");
   }
   return {

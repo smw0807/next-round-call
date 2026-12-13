@@ -32,7 +32,7 @@ export const watchRoom = (roomId: string, onRoom: (room: Room) => void, onError:
         // 마감이나 짧은 차례가 있는 판은 숫자 공개와 다음 차례를 자주 확인한다.
         const game = room.game;
         pollDelay = room.phase === "playing" && game && game.stage !== "result" &&
-          ("endsAt" in game || game.kind === "baskin-31") ? 750 : 2000;
+          ("endsAt" in game || game.kind === "baskin-31" || game.kind === "one-more-card") ? 750 : 2000;
         if (!signal.aborted) onRoom(room);
       } catch (error) {
         if (signal.aborted) return;

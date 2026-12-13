@@ -258,6 +258,44 @@ test("두 계정의 개인 전적을 격리하고 서버 재시작 후 경기당
       assert.deepEqual(await stored.json(), [{ match_number: 1, game_id: "baskin-31", won, score: won ? 2 : 0 }]);
     }
   });
+  await t.test("한 장 더?는 보석을 확보한 공동 우승자와 빈손인 참가자의 경기 전적을 한 번만 저장한다", async () => {
+    const rooms = app.get(RoomsService);
+    const [a, b] = accounts.map(account => "Bearer " + account.token);
+    const { roomId: id, viewerId: hostId } = await rooms.create("a", "가", a);
+    await rooms.join(id, "b", "나", b);
+    const { viewerId: guestId } = await rooms.join(id, "guest", "손님");
+    const goal = rooms.setTargetScore(id, "a", { expectedRevision: 0, targetScore: 1 });
+    await rooms.start(id, "a", goal.gameRevision, a);
+    let { game } = await rooms.selectGame(id, "a", { gameId: "one-more-card", expectedRevision: goal.gameRevision }, a);
+    // A와 게스트는 첫 카드에 귀환하고, B는 함정이 겹칠 때까지 남는다. 덱을 어떻게 섞어도 승패가 같다.
+    for (let number = 1; number <= 3; number++) {
+      const first = { type: "choose", expeditionNumber: number, cardNumber: 1, choice: "leave" };
+      rooms.actInGame(id, game.roundId, "a", first);
+      rooms.actInGame(id, game.roundId, "guest", first);
+      for (let cardNumber = 1; game.stage === "choosing" && game.expeditionNumber === number; cardNumber++) {
+        assert.equal(game.cards.length, cardNumber);
+        assert.ok(cardNumber <= 13);
+        game = rooms.actInGame(id, game.roundId, "b", {
+          ...first, cardNumber, choice: "continue",
+        }).game;
+      }
+    }
+    const finished = await rooms.read(id, "a", a);
+    assert.deepEqual(finished.finalWinnerIds, [hostId, guestId]);
+    assert.ok(finished.previousResult.expeditions.every(expedition => expedition.endReason === "trap"));
+    await waitStored(1, id);
+    for (const [index, account] of accounts.entries()) {
+      const won = index === 0;
+      const response = await fetch(endpoint, { headers: { Authorization: "Bearer " + account.token } });
+      assert.equal(response.status, 200);
+      const history = await response.json();
+      assert.deepEqual(history.byGame.find(row => row.gameId === "one-more-card"), {
+        gameId: "one-more-card", played: 1, wins: Number(won), losses: Number(!won),
+      });
+      assert.deepEqual(history.recent.filter(row => row.roomId === id).map(({ won, score }) => [won, score]),
+        [[won, Number(won)]]);
+    }
+  });
   // 같은 경기의 한 계정이 저장 전에 탈퇴해도 나머지 사용자의 전적은 남는다.
   const removed = await fetch(url + "/auth/v1/admin/users/" + accounts[1].id, { method: "DELETE", headers: adminHeaders });
   assert.ok(removed.ok);

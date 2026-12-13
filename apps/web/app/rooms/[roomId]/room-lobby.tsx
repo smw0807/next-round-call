@@ -11,6 +11,7 @@ import { LiarRound, RoundResult } from "./liar-round";
 import { OddBidRound, OddBidStandings } from "./oddbid-round";
 import { NunchiNumberRound, NunchiNumberStandings } from "./nunchi-number-round";
 import { Baskin31Round, Baskin31RoundResult } from "./baskin-31-round";
+import { OneMoreCardRound, OneMoreCardStandings } from "./one-more-card-round";
 import { RoomLeaderboard } from "./room-leaderboard";
 import { RoomSetup } from "./room-setup";
 import { watchRoom } from "./room-presence";
@@ -44,6 +45,7 @@ const PreviousRound = ({ room, last = false }: { room: Room; last?: boolean }) =
       case "oddbid": content = <OddBidStandings room={room} standings={result.standings} />; break;
       case "nunchi-number": content = <NunchiNumberStandings room={room} result={result} />; break;
       case "baskin-31": content = <Baskin31RoundResult room={room} result={result} />; break;
+      case "one-more-card": content = <OneMoreCardStandings room={room} result={result} />; break;
     }
     if (last) return content;
   }
@@ -198,6 +200,7 @@ const LobbyForAccount = ({ roomId, signedIn }: { roomId: string; signedIn: boole
         {game?.kind === "oddbid" && <OddBidRound key={game.roundId} room={room} game={game} isHost={isHost} onRoom={applyGameResponse} />}
         {game?.kind === "nunchi-number" && <NunchiNumberRound key={game.roundId} room={room} game={game} isHost={isHost} onRoom={applyGameResponse} />}
         {game?.kind === "baskin-31" && <Baskin31Round key={game.roundId} room={room} game={game} isHost={isHost} onRoom={applyGameResponse} />}
+        {game?.kind === "one-more-card" && <OneMoreCardRound key={game.roundId} room={room} game={game} isHost={isHost} onRoom={applyGameResponse} />}
         {game?.kind === "liar" && <LiarRound key={`${room.viewerId}-${game.roundId}`} room={room} game={game} isHost={isHost} onRoom={applyGameResponse} />}
         {!game && <p className="intro">{room.matchGameId ? "다음 판을 기다리고 있어요." :
             isHost ? "함께 플레이할 게임을 선택해 주세요." : "방장이 이번 경기의 게임을 선택하고 있어요."}</p>}
