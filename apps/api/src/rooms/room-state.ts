@@ -35,6 +35,7 @@ export type CompletedMatch = {
 };
 export type Room = {
   id: string;
+  lastActivityAt: number;
   phase: "waiting" | "playing" | "finished";
   matchNumber: number;
   matchGameId: RoomGame["kind"] | null;
@@ -74,7 +75,7 @@ export const createMembership = (nickname: string): Membership => ({
 
 // 게임 내부 상태와 판 시작 때의 전적 소유자를 같은 방 버전에 기록한다. 각 탭은 복귀 후 접속을 다시 알린다.
 const roomRecord = (room: Room) => ({
-  format: 2, phase: room.phase, matchNumber: room.matchNumber, matchGameId: room.matchGameId,
+  format: 2, lastActivityAt: room.lastActivityAt, phase: room.phase, matchNumber: room.matchNumber, matchGameId: room.matchGameId,
   matchHistory: room.matchHistory, targetScore: room.targetScore, finalWinnerIds: room.finalWinnerIds,
   hostId: room.host?.participant.id ?? null, hostReconnectUntil: room.hostReconnectUntil,
   gameRevision: room.gameRevision, game: room.game?.persist() ?? null,
@@ -112,7 +113,7 @@ const restoreGame = (state: RoomRecord["game"]): RoomGame | null => {
  * 방과 현재 판을 함께 복원한다. 진행 기록이 없던 1단계 형식에서만 미완료 판을 취소한다.
  * @example const room = restoreRoom(id, stored);
  */
-export const restoreRoom = (id: string, saved: { version: number; state: string }): Room => {
+export const restoreRoom = (id: string, saved: { version: number; state: string; lastActivityAt?: number }): Room => {
   try {
     // 이 문서는 DB에서 서버만 쓸 수 있다. 형식이 다른 배포의 상태를 덮어쓰지 않는다.
     const record: RoomRecord | LegacyRoomRecord = JSON.parse(saved.state);
@@ -140,7 +141,7 @@ export const restoreRoom = (id: string, saved: { version: number; state: string 
           })) throw new Error();
     }
     return {
-      id, saved, phase: record.phase, matchNumber: record.matchNumber, matchGameId: record.matchGameId,
+      id, saved, lastActivityAt: saved.lastActivityAt ?? record.lastActivityAt ?? Date.now(), phase: record.phase, matchNumber: record.matchNumber, matchGameId: record.matchGameId,
       matchHistory: record.matchHistory, targetScore: record.targetScore, finalWinnerIds: record.finalWinnerIds,
       // 방장보다 다른 탭이 먼저 재연결될 수 있다. 명시적으로 떠난 방장의 기존 기한은 연장하지 않는다.
       host, hostReconnectUntil: host ? record.hostReconnectUntil || Date.now() + presenceTimeoutMs : 0,

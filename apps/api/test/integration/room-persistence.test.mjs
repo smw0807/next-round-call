@@ -1,3 +1,4 @@
+import { isLocalEndpoint } from "./local-endpoint.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -45,7 +46,7 @@ const startApi = async (directory, databaseUrl) => {
 // 테스트에서 만든 방과 세션만 정리하고 같은 DB를 사용하는 새 API 프로세스로 교체한다.
 const restartFixture = async t => {
   const databaseUrl = process.env.ROOM_TEST_DATABASE_URL;
-  assert.ok(databaseUrl, "마이그레이션을 적용한 검증 DB의 ROOM_TEST_DATABASE_URL을 지정해 주세요.");
+  assert.ok(isLocalEndpoint(databaseUrl, ["postgres:", "postgresql:"]), "마이그레이션을 적용한 로컬 검증 DB를 지정해 주세요.");
   const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: historyDatabaseUrl(databaseUrl) }) });
   const directory = await mkdtemp(join(tmpdir(), "nrc-room-restart-"));
   let server;

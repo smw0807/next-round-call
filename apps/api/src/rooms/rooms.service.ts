@@ -7,6 +7,8 @@ import { LiarWordPool } from "../games/liar/liar-word-pool.js";
 import { NunchiNumberGame } from "../games/nunchi-number/nunchi-number-game.js";
 import { OddBidGame } from "../games/oddbid/oddbid-game.js";
 import { OneMoreCardGame } from "../games/one-more-card/one-more-card-game.js";
+import { GuestSessionsService } from "../guest-sessions/guest-sessions.service.js";
+import { roomRetentionMs, retentionSweepIntervalMs } from "./room-retention.js";
 import { MatchAccounts } from "./match-accounts.js";
 import { applyRoundPoints, rankMembers } from "./room-scoring.js";
 import { createMembership, presenceTimeoutMs, restoreRoom, serializeRoom, type Account, type CompletedMatch, type Membership, type Room, type RoomGame, type TimedGame } from "./room-state.js";
@@ -112,12 +114,57 @@ export class RoomsService implements OnModuleDestroy, OnApplicationBootstrap {
   private stopping = false;
   private recoveryTimer?: NodeJS.Timeout;
   private recovering?: Promise<void>;
+  private cleanupTimer?: NodeJS.Timeout;
+  private cleaning?: Promise<void>;
 
-  constructor(private readonly history: AccountHistoryService, private readonly storage?: RoomStorage) {}
+  constructor(
+    private readonly history: AccountHistoryService, private readonly storage?: RoomStorage,
+    private readonly sessions?: GuestSessionsService,
+  ) {}
 
   // API가 켜지면 브라우저의 첫 폴링 전에도 경매와 눈치 넘버의 시계를 복구한다.
   onApplicationBootstrap() {
     if (this.storage?.enabled) this.recovering = this.resumeTimers(this.storage);
+    this.cleaning = this.cleanExpired();
+  }
+
+  // 요청이 끊겨도 방과 세션을 주기적으로 정리한다. DB 장애 후에도 다음 주기에 다시 시도한다.
+  private async cleanExpired() {
+    const now = Date.now();
+    try {
+      for (const room of this.rooms.values()) {
+        if (room.lastActivityAt + roomRetentionMs > now || this.operations.has(room.id)) continue;
+        // 밀린 타이머 정산은 별도의 게임 타이머가 원래 마감 시각으로 처리한다.
+        if (this.hasPendingDeadline(room)) continue;
+        this.discardRoom(room);
+      }
+      this.sessions?.purgeLocalSessions(now);
+      if (this.storage?.enabled) await this.storage.cleanupExpired();
+    } catch {
+      this.logger.warn("만료된 방과 게스트 세션 정리를 다시 시도합니다.");
+    } finally {
+      if (!this.stopping) {
+        this.cleanupTimer = setTimeout(() => { this.cleaning = this.cleanExpired(); }, retentionSweepIntervalMs).unref();
+      }
+    }
+  }
+
+  // DB 응답을 기다리는 타이머 정산은 성공하거나 기존 커밋을 확인할 때까지 유지한다.
+  private hasPendingDeadline(room: Room) {
+    return room.game && "nextDeadline" in room.game &&
+      (room.game.roundId !== room.previousResult?.roundId || room.retrySave);
+  }
+
+  // 저장소의 만료 시각과 같은 기준으로 캐시와 게임 타이머도 함께 제거한다.
+  private discardRoom(room: Room) {
+    clearTimeout(room.gameTimer);
+    this.rooms.delete(room.id);
+  }
+
+  // 입력 재시도와 접속 폴링은 방의 수명을 늘리지 않는다. 지연 정산에는 원래 종료 시각을 쓴다.
+  private recordActivity(room: Room, activityAt = Date.now()) {
+    room.lastActivityAt = Math.max(room.lastActivityAt, activityAt);
+    this.sessions?.retainLocalMembers(room.participantsBySession.keys(), room.lastActivityAt + roomRetentionMs);
   }
 
   // 방마다 독립적으로 복구하며 DB가 잠시 끊긴 경우 다음 시도에 누락된 타이머를 다시 찾는다.
@@ -127,7 +174,10 @@ export class RoomsService implements OnModuleDestroy, OnApplicationBootstrap {
       for (const id of await storage.pendingTimedRooms()) {
         if (this.stopping) return;
         try {
-          await this.withRoom(id, () => this.syncGame(this.findRoom(id)));
+          await this.withRoom(id, () => {
+            const room = this.rooms.get(id);
+            if (room) this.syncGame(room);
+          }, true);
         } catch {
           retry = true;
         }
@@ -137,31 +187,48 @@ export class RoomsService implements OnModuleDestroy, OnApplicationBootstrap {
     }
     if (retry && !this.stopping) {
       this.logger.warn("저장된 게임의 마감 시각을 다시 확인합니다.");
-      this.recoveryTimer = setTimeout(() => { this.recovering = this.resumeTimers(storage); }, 5_000).unref();
+      this.scheduleTimerRecovery(storage);
     }
   }
 
+  // 장애가 겹쳐도 하나의 복구 작업만 예약하고, 진행 중인 부팅 복구가 끝난 뒤 실행한다.
+  private scheduleTimerRecovery(storage: RoomStorage) {
+    if (this.stopping || this.recoveryTimer) return;
+    this.recoveryTimer = setTimeout(() => {
+      this.recoveryTimer = undefined;
+      this.recovering = Promise.resolve(this.recovering).then(() => {
+        if (!this.stopping) return this.resumeTimers(storage);
+      });
+    }, 5_000).unref();
+  }
+
+  // 저장된 판을 캐시에 올릴 때마다 마감도 함께 예약해 접속자가 없어도 이어간다.
+  private cacheRoom(room: Room) {
+    this.rooms.set(room.id, room);
+    if (room.game && "nextDeadline" in room.game) this.scheduleGame(room, room.game);
+    return room;
+  }
+
   // 같은 방의 HTTP 요청과 게임 타이머를 저장 완료까지 순서대로 처리한다. 다른 방은 기다리지 않는다.
-  async withRoom<T>(id: string, action: () => T | Promise<T>): Promise<T> {
+  async withRoom<T>(id: string, action: () => T | Promise<T>, recoveringDeadline = false): Promise<T> {
     if (!this.storage?.enabled) return action();
     const storage = this.storage;
     const previous = this.operations.get(id) ?? Promise.resolve();
     const result = previous.then(async () => {
       let room = this.rooms.get(id);
       if (!room) {
-        const saved = await storage.load(id);
+        const saved = await storage.load(id, recoveringDeadline);
         if (!saved) throw new NotFoundException("방을 찾을 수 없습니다. 초대 링크를 확인해 주세요.");
-        room = restoreRoom(id, saved);
-        this.rooms.set(id, room);
-        if (room.game && "nextDeadline" in room.game) this.scheduleGame(room, room.game);
+        room = this.cacheRoom(restoreRoom(id, saved));
       }
+      if (!recoveringDeadline) this.findRoom(id);
       // 커밋 결과가 불확실하면 다음 행동이나 조회에 앞서 먼저 확정한다.
-      if (room.retrySave) await this.saveRoom(room);
+      if (room.retrySave) await this.saveRoom(room, recoveringDeadline);
       try {
         return await action();
       } finally {
         // 거절된 요청도 만료된 방장 인계나 마감된 이전 판의 정산을 진행했을 수 있다.
-        await this.saveRoom(room);
+        await this.saveRoom(room, recoveringDeadline);
       }
     });
     const done = result.then(() => {}, () => {});
@@ -174,21 +241,29 @@ export class RoomsService implements OnModuleDestroy, OnApplicationBootstrap {
   }
 
   // 행동·마감·정산은 응답 전에 확정하고, 접속 폴링만으로 같은 상태를 다시 쓰지 않는다.
-  private async saveRoom(room: Room) {
+  private async saveRoom(room: Room, recoveringDeadline = false) {
     if (!this.storage?.enabled) return;
     const state = serializeRoom(room);
     if (room.saved?.state === state && !room.historyToSave?.length) return;
     try {
-      const version = await this.storage.save(room.id, room.saved?.version ?? null, state, room.historyToSave);
+      const version = await this.storage.save(room.id, room.saved?.version ?? null, state, room.historyToSave, room.lastActivityAt, recoveringDeadline);
       room.saved = { version, state };
     } catch (error) {
       room.retrySave = true;
-      if (!(error instanceof RoomStorageConflict)) throw error;
-      const stored = await this.storage.load(room.id);
+      if (!(error instanceof RoomStorageConflict) && !(error instanceof ForbiddenException)) throw error;
+      let stored;
+      try {
+        // 새 참가자의 세션 만료나 탈퇴로 갱신된 버전은 미정산 게임의 원래 마감까지 복구해야 한다.
+        stored = await this.storage.load(room.id, true);
+      } catch (reloadError) {
+        this.discardRoom(room);
+        this.scheduleTimerRecovery(this.storage);
+        throw reloadError;
+      }
       // 커밋만 성공하고 응답이 끊어진 재시도면 이미 확정된 같은 결과를 채택한다.
-      if (stored?.state !== state) {
-        clearTimeout(room.gameTimer);
-        this.rooms.delete(room.id);
+      if (error instanceof ForbiddenException || !stored || stored.state !== state) {
+        this.discardRoom(room);
+        if (stored) this.cacheRoom(restoreRoom(room.id, stored));
         throw error;
       }
       room.saved = stored;
@@ -201,7 +276,8 @@ export class RoomsService implements OnModuleDestroy, OnApplicationBootstrap {
   async onModuleDestroy() {
     this.stopping = true;
     clearTimeout(this.recoveryTimer);
-    await this.recovering;
+    clearTimeout(this.cleanupTimer);
+    await Promise.all([this.recovering, this.cleaning]);
     for (const room of this.rooms.values()) clearTimeout(room.gameTimer);
     await Promise.all(this.operations.values());
   }
@@ -211,12 +287,14 @@ export class RoomsService implements OnModuleDestroy, OnApplicationBootstrap {
     const nickname = parseNickname(input);
     const host = createMembership(nickname);
     const room: Room = {
-      id: randomUUID(), phase: "waiting", participantsBySession: new Map([[session, host]]), host, hostReconnectUntil: 0,
+      id: randomUUID(), lastActivityAt: Date.now(), phase: "waiting", participantsBySession: new Map([[session, host]]), host, hostReconnectUntil: 0,
       matchNumber: 1, matchGameId: null, matchHistory: [],
       targetScore: 3, finalWinnerIds: [], game: null, gameRevision: 0, previousResult: null,
       liarWordPool: new LiarWordPool(), roundAccounts: new Map(), matchAccounts: new MatchAccounts(),
     };
     const account = await this.updateAccount(host, authorization);
+    this.sessions?.requireActiveLocalSession(session);
+    this.recordActivity(room);
     const result = this.snapshot(room, host, account);
     await this.saveRoom(room);
     this.rooms.set(room.id, room);
@@ -280,10 +358,12 @@ export class RoomsService implements OnModuleDestroy, OnApplicationBootstrap {
             return this.snapshot(room, joined, account);
           }
           this.syncGame(room);
+          this.sessions?.requireActiveLocalSession(session);
           const member = createMembership(nickname);
           member.account = account;
           member.accountRequestNumber = requestNumber;
           room.participantsBySession.set(session, member);
+          this.recordActivity(room);
           return this.snapshot(room, member, account);
         },
       };
@@ -313,6 +393,7 @@ export class RoomsService implements OnModuleDestroy, OnApplicationBootstrap {
     if (room.targetScore !== targetScore) {
       room.targetScore = targetScore;
       room.gameRevision++;
+      this.recordActivity(room);
     }
     return this.snapshot(room, viewer);
   }
@@ -329,6 +410,7 @@ export class RoomsService implements OnModuleDestroy, OnApplicationBootstrap {
           if (room.phase === "waiting") {
             if (expectedRevision !== undefined) requireCurrentRevision(room.gameRevision, expectedRevision);
             room.phase = "playing";
+            this.recordActivity(room);
           }
           return this.snapshot(room, viewer, account);
         },
@@ -407,6 +489,7 @@ export class RoomsService implements OnModuleDestroy, OnApplicationBootstrap {
       if ("nextDeadline" in game && game.nextDeadline !== deadline) this.scheduleGame(room, game);
     }
     room.gameRevision++;
+    this.recordActivity(room);
     return this.snapshot(room, viewer);
   }
 
@@ -456,6 +539,13 @@ export class RoomsService implements OnModuleDestroy, OnApplicationBootstrap {
   // 현재 API 프로세스가 보관 중인 방을 찾는다.
   private findRoom(id: string) {
     const room = this.rooms.get(id);
+    if (room && room.lastActivityAt + roomRetentionMs <= Date.now()) {
+      // 만료된 타이머의 정산은 내부 복구 큐에서만 진행하고 외부 요청으로는 되살리지 않는다.
+      if (!this.hasPendingDeadline(room)) {
+        this.discardRoom(room);
+      }
+      throw new NotFoundException("방이 만료되었습니다.");
+    }
     if (!room) throw new NotFoundException("방을 찾을 수 없습니다. 초대 링크를 확인해 주세요.");
     return room;
   }
@@ -551,6 +641,7 @@ export class RoomsService implements OnModuleDestroy, OnApplicationBootstrap {
     room.roundAccounts = accounts;
     room.matchGameId = game.kind;
     room.gameRevision++;
+    this.recordActivity(room);
     if ("nextDeadline" in game) this.scheduleGame(room, game);
   }
 
@@ -567,7 +658,7 @@ export class RoomsService implements OnModuleDestroy, OnApplicationBootstrap {
       if (this.storage?.enabled) {
         void this.withRoom(room.id, () => {
           if (this.rooms.get(room.id) === room && room.game === game) this.syncGame(room);
-        }).then(() => {
+        }, true).then(() => {
           if (this.rooms.get(room.id) === room && room.game === game) this.scheduleGame(room, game);
         }, () => {
           this.logger.warn("게임 결과 저장을 다시 시도합니다.");
@@ -622,6 +713,7 @@ export class RoomsService implements OnModuleDestroy, OnApplicationBootstrap {
       member.matchScore = scores[index].matchScore;
       member.totalScore = scores[index].totalScore;
     }
+    this.recordActivity(room, Date.parse(completed.finishedAt));
     room.previousResult = completed.result;
   }
 

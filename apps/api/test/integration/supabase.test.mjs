@@ -14,12 +14,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../../dist/generated/prisma/client.js";
 import { RoomStorage } from "../../dist/room-storage/room-storage.js";
 
-/** 테스트에 사용할 수 있는 루프백 주소인지 확인한다. @example isLocalEndpoint(url, ["postgresql:"]) */
-const isLocalEndpoint = (value, protocols) => {
-  const parsed = URL.parse(value ?? "");
-  return parsed && protocols.includes(parsed.protocol) && ["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname)
-    && !parsed.searchParams.has("host") && !parsed.searchParams.has("hostaddr");
-};
+import { isLocalEndpoint } from "./local-endpoint.mjs";
 
 /** 전환 전 서버의 저장 형식으로 미전송 경기를 넣는다. @example addLegacyMatch(file, result) */
 const addLegacyMatch = (file, result) => {
@@ -384,4 +379,33 @@ test("두 계정의 개인 전적을 격리하고 서버 재시작 후 경기당
   assert.equal(remaining.status, 200);
   assert.deepEqual((await remaining.json()).byGame.find(game => game.gameId === "liar"),
     { gameId: "liar", played: 2, wins: 2, losses: 0 });
+
+  // 계정 탈퇴는 방의 좌석을 남기되 DB에 남은 두 종류의 계정 연결을 모두 끊는다.
+  for (const saved of await db.storedRoom.findMany({ where: { id: { in: testRoomIds } } })) {
+    const board = JSON.parse(saved.state);
+    assert.ok([...board.completedSeats, ...board.roundAccounts].every(([, owner]) => owner !== accounts[1].id));
+    const formerSeat = board.roundAccounts.find(([, account]) => account === null);
+    if (formerSeat) {
+      formerSeat[1] = accounts[1].id;
+      const stale = await db.storedRoom.update({ where: { id: saved.id }, data: { state: JSON.stringify(board) } });
+      assert.ok(JSON.parse(stale.state).roundAccounts.every(([, account]) => account !== accounts[1].id));
+    }
+  }
+  // 운영자의 본인 확인을 거친 전적 삭제 후에는 늦게 재전송된 과거 경기만 걸러낸다.
+  const owner = accounts[0].id;
+  const forbiddenErase = await fetch(url + "/rest/v1/rpc/erase_account_history", {
+    method: "POST", headers: { apikey: publicKey, Authorization: "Bearer " + accounts[0].token, "Content-Type": "application/json" },
+    body: JSON.stringify({ account_id: owner }),
+  });
+  assert.ok([403, 404].includes(forbiddenErase.status));
+  const latest = await db.accountMatchResult.findFirstOrThrow({ where: { userId: owner }, orderBy: { finishedAt: "desc" } });
+  await db.$executeRaw`SELECT public.erase_account_history(${owner}::uuid)`;
+  service.enqueue(rows);
+  await waitStored(1);
+  assert.equal(await db.accountMatchResult.count({ where: { userId: owner } }), 0);
+  // 앞선 테스트가 가상 시계로 끝낸 5회 경매보다 뒤에 새 경기가 끝난다.
+  const nextFinish = Math.max(Date.now(), latest.finishedAt.getTime()) + 1000;
+  service.enqueue([{ ...rows[0], matchNumber: 101, finishedAt: new Date(nextFinish).toISOString() }]);
+  await waitStored(101);
+  assert.equal(await db.accountMatchResult.count({ where: { userId: owner } }), 1);
 });

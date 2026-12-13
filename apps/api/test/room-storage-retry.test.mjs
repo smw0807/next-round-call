@@ -2,6 +2,7 @@ import "reflect-metadata";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { roomRetentionMs } from "../dist/rooms/room-retention.js";
 import { RoomsService } from "../dist/rooms/rooms.service.js";
 import { RoomStorageConflict } from "../dist/room-storage/room-storage.js";
 
@@ -87,49 +88,105 @@ test("구버전 DB 방의 미완료 판만 한 번 중단하고 확정 점수로
   assert.equal(JSON.parse(record.state).format, 2);
 });
 
-test("부팅 직후 DB 조회가 실패해도 접속 없이 지난 마감과 계정 전적 정산을 재개한다", async t => {
-  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
-  let stored;
-  let lookups = 0;
-  const rows = [];
-  const storage = {
-    enabled: true,
-    load: async () => stored,
-    save: async (_id, version, state, results = []) => {
-      assert.equal(version, stored?.version ?? null);
-      stored = { version: (version ?? 0) + 1, state };
-      rows.push(...results);
-      return stored.version;
-    },
-    pendingTimedRooms: async () => {
-      if (++lookups === 1) throw new Error("DB 연결 대기");
-      return [roomId];
-    },
-  };
-  const history = {
-    identify: async () => ({ userId: "계정", expiresAt: Date.now() + 60_000 }), pending: () => false,
-  };
-  const first = new RoomsService(history, storage);
-  t.after(() => first.onModuleDestroy());
-  const { roomId, viewerId } = await first.create("host", "방장");
-  await first.join(roomId, "friend", "친구");
-  await first.join(roomId, "third", "셋째");
-  const goal = await first.withRoom(roomId, () => first.setTargetScore(roomId, "host", { targetScore: 1, expectedRevision: 0 }));
-  await first.start(roomId, "host", goal.gameRevision);
-  const { game } = await first.selectGame(roomId, "host", { gameId: "nunchi-number", expectedRevision: goal.gameRevision }, "로그인");
-  await first.withRoom(roomId, () => first.actInGame(roomId, game.roundId, "host", { type: "pick", turnNumber: 1, number: 1 }));
-  await first.onModuleDestroy();
-  t.mock.timers.tick(90_000);
-  const resumed = new RoomsService(history, storage);
-  t.after(() => resumed.onModuleDestroy());
-  resumed.onApplicationBootstrap();
-  await setImmediate();
-  assert.equal(JSON.parse(stored.state).phase, "playing");
-  t.mock.timers.tick(5_000);
-  await setImmediate();
-  assert.equal(lookups, 2);
-  assert.deepEqual(JSON.parse(stored.state).finalWinnerIds, [viewerId]);
-  t.mock.timers.tick(10_000);
-  await setImmediate();
-  assert.deepEqual(rows.map(({ userId, score, won }) => ({ userId, score, won })), [{ userId: "계정", score: 1, won: true }]);
-});
+for (const downtime of [90_000, roomRetentionMs + 90_000]) {
+  test(`API가 ${downtime}ms 중단되고 DB 조회를 재시도해도 원래 마감 시각에 개인 전적을 정산한다`, async t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+    let stored;
+    let lookups = 0;
+    const rows = [];
+    const storage = {
+      enabled: true,
+      load: async () => stored,
+      save: async (_id, version, state, results = []) => {
+        assert.equal(version, stored?.version ?? null);
+        stored = { version: (version ?? 0) + 1, state };
+        rows.push(...results);
+        return stored.version;
+      },
+      cleanupExpired: async () => {},
+      pendingTimedRooms: async () => {
+        if (++lookups === 1) throw new Error("DB 연결 대기");
+        return [roomId];
+      },
+    };
+    const history = {
+      identify: async () => ({ userId: "계정", expiresAt: Date.now() + 60_000 }), pending: () => false,
+    };
+    const first = new RoomsService(history, storage);
+    t.after(() => first.onModuleDestroy());
+    const { roomId, viewerId } = await first.create("host", "방장");
+    await first.join(roomId, "friend", "친구");
+    await first.join(roomId, "third", "셋째");
+    const goal = await first.withRoom(roomId, () => first.setTargetScore(roomId, "host", { targetScore: 1, expectedRevision: 0 }));
+    await first.start(roomId, "host", goal.gameRevision);
+    const { game } = await first.selectGame(roomId, "host", { gameId: "nunchi-number", expectedRevision: goal.gameRevision }, "로그인");
+    await first.withRoom(roomId, () => first.actInGame(roomId, game.roundId, "host", { type: "pick", turnNumber: 1, number: 1 }));
+    await first.onModuleDestroy();
+    t.mock.timers.tick(downtime);
+    const resumed = new RoomsService(history, storage);
+    t.after(() => resumed.onModuleDestroy());
+    resumed.onApplicationBootstrap();
+    await setImmediate();
+    assert.equal(JSON.parse(stored.state).phase, "playing");
+    t.mock.timers.tick(5_000);
+    await setImmediate();
+    assert.equal(lookups, 2);
+    assert.deepEqual(JSON.parse(stored.state).finalWinnerIds, [viewerId]);
+    t.mock.timers.tick(10_000);
+    await setImmediate();
+    assert.deepEqual(rows.map(({ userId, score, won }) => ({ userId, score, won })), [{ userId: "계정", score: 1, won: true }]);
+    assert.equal(JSON.parse(stored.state).lastActivityAt, Date.parse(rows[0].finishedAt));
+    if (downtime > roomRetentionMs) {
+      await assert.rejects(resumed.read(roomId, "host"), error => error.getStatus() === 404);
+    }
+  });
+}
+
+for (const reloadFails of [false, true]) {
+  test(`탈퇴로 타이머 정산의 저장 버전이 충돌하면 조회 없이 다시 정산한다 (복구 조회 실패: ${reloadFails})`, async t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+    let stored;
+    let failReload = reloadFails;
+    const writtenRows = [];
+    const storage = {
+      enabled: true,
+      save: async (_id, version, state, rows = []) => {
+        if (version !== (stored?.version ?? null)) throw new RoomStorageConflict();
+        stored = { version: (version ?? 0) + 1, state };
+        writtenRows.push(...rows);
+        return stored.version;
+      },
+      load: async (_id, includeExpired) => {
+        assert.ok(includeExpired);
+        if (failReload) {
+          failReload = false;
+          throw new Error("복구 조회 실패");
+        }
+        return stored;
+      },
+      pendingTimedRooms: async () => [roomId],
+    };
+    const history = { identify: async id => ({ userId: id, expiresAt: Date.now() + 60_000 }), pending: () => false };
+    const rooms = new RoomsService(history, storage);
+    t.after(() => rooms.onModuleDestroy());
+    const { roomId } = await rooms.create("host", "방장", "탈퇴계정");
+    await rooms.join(roomId, "friend", "친구", "남은계정");
+    await rooms.join(roomId, "guest", "게스트");
+    const goal = await rooms.withRoom(roomId, () => rooms.setTargetScore(roomId, "host", { targetScore: 1, expectedRevision: 0 }));
+    await rooms.start(roomId, "host", goal.gameRevision, "탈퇴계정");
+    await rooms.selectGame(roomId, "host", { gameId: "oddbid", expectedRevision: goal.gameRevision }, "탈퇴계정");
+    // 외부 탈퇴 트랜잭션이 저장된 판에서 계정 연결을 해제하고 방의 버전을 올린다.
+    const persisted = JSON.parse(stored.state);
+    persisted.roundAccounts[0][1] = null;
+    stored = { state: JSON.stringify(persisted), version: stored.version + 1 };
+    t.mock.timers.tick(roomRetentionMs + 1_000);
+    await setImmediate();
+    t.mock.timers.tick(6_000);
+    await setImmediate();
+    assert.equal(JSON.parse(stored.state).phase, "finished");
+    assert.deepEqual(writtenRows.map(row => row.userId), ["남은계정"]);
+    t.mock.timers.tick(10_000);
+    await setImmediate();
+    assert.equal(writtenRows.length, 1);
+  });
+}
