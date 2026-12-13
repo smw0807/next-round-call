@@ -215,6 +215,49 @@ test("두 계정의 개인 전적을 격리하고 서버 재시작 후 경기당
       assert.equal(matches[0].score, Number(i === 0));
     }
   });
+  await t.test("베스킨라빈스31 두 판으로 목표에 도달하고 재전송해도 계정별 승패는 한 건이다", async gameTest => {
+    const rooms = app.get(RoomsService);
+    const enqueue = gameTest.mock.method(service, "enqueue");
+    const [a, b] = accounts.map(account => "Bearer " + account.token);
+    const { roomId: id, viewerId: hostId } = await rooms.create("a", "가", a);
+    await rooms.join(id, "b", "나", b);
+    const { viewerId: guestId } = await rooms.join(id, "guest", "손님");
+    const goal = rooms.setTargetScore(id, "a", { expectedRevision: 0, targetScore: 2 });
+    let room = await rooms.start(id, "a", goal.gameRevision, a);
+    const sessions = ["a", "b", "guest"];
+    for (let round = 1; round <= 2; round++) {
+      const { game } = await rooms.selectGame(id, "a", { gameId: "baskin-31", expectedRevision: room.gameRevision }, a);
+      // 세 명이 번갈아 세 개씩 말하면 A가 30에서 멈추고 B가 31을 말한다.
+      for (let turn = 0; turn < 10; turn++) {
+        rooms.actInGame(id, game.roundId, sessions[turn % 3], { type: "say", expectedLastNumber: turn * 3, count: 3 });
+      }
+      const last = { type: "say", expectedLastNumber: 30, count: 1 };
+      room = rooms.actInGame(id, game.roundId, "b", last);
+      assert.throws(() => rooms.actInGame(id, game.roundId, "b", last), error => error.getStatus() === 409);
+      assert.equal(room.phase, round === 1 ? "playing" : "finished");
+      assert.equal(enqueue.mock.callCount(), round === 1 ? 0 : 1);
+    }
+    assert.deepEqual(room.finalWinnerIds, [hostId, guestId]);
+    const [batch] = enqueue.mock.calls[0].arguments;
+    assert.deepEqual(batch.map(row => row.userId).sort(), accounts.map(account => account.id).sort());
+    await waitStored(1, id);
+    service.enqueue(batch);
+    await waitStored(1, id);
+
+    for (const [index, account] of accounts.entries()) {
+      const won = index === 0;
+      const headers = { apikey: publicKey, Authorization: "Bearer " + account.token };
+      const response = await fetch(endpoint, { headers });
+      assert.equal(response.status, 200);
+      const history = await response.json();
+      assert.deepEqual(history.byGame.find(game => game.gameId === "baskin-31"), {
+        gameId: "baskin-31", played: 1, wins: Number(won), losses: Number(!won),
+      });
+      const stored = await fetch(table + "?select=match_number,game_id,won,score&room_id=eq." + id, { headers });
+      assert.equal(stored.status, 200);
+      assert.deepEqual(await stored.json(), [{ match_number: 1, game_id: "baskin-31", won, score: won ? 2 : 0 }]);
+    }
+  });
   // 같은 경기의 한 계정이 저장 전에 탈퇴해도 나머지 사용자의 전적은 남는다.
   const removed = await fetch(url + "/auth/v1/admin/users/" + accounts[1].id, { method: "DELETE", headers: adminHeaders });
   assert.ok(removed.ok);
