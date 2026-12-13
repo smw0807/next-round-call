@@ -1,10 +1,10 @@
+import { maximumGamePlayers } from "../../api-values";
 import type { GameId } from "../../room-api";
 
 type GameOption = {
   id: GameId;
   title: string;
   minimumPlayers: number;
-  maximumPlayers?: number;
   description: string;
   rules: readonly string[];
   scoring: string;
@@ -12,12 +12,10 @@ type GameOption = {
 
 /**
  * 게임을 시작할 수 있는 인원 범위를 표시한다.
- * @example formatPlayerCount(gameOptions.oddbid) // "3~6명"
+ * @example formatPlayerCount(gameOptions.oddbid) // "3~10명"
  */
 export const formatPlayerCount = (game: GameOption): string =>
-  game.maximumPlayers === undefined
-    ? `${game.minimumPlayers}명 이상`
-    : `${game.minimumPlayers}~${game.maximumPlayers}명`;
+  `${game.minimumPlayers}~${maximumGamePlayers}명`;
 
 export const gameOptions: Record<GameId, GameOption> = {
   liar: {
@@ -31,7 +29,7 @@ export const gameOptions: Record<GameId, GameOption> = {
     scoring: "마지막 추측이 틀리면 시민 모두 1점씩 얻어요. 라이어가 맞히거나, 시민이 가장 많은 표를 받거나, 최다 득표가 동률이면 라이어가 1점을 얻어요.",
   },
   oddbid: {
-    id: "oddbid", title: "OddBid 경매", minimumPlayers: 3, maximumPlayers: 6,
+    id: "oddbid", title: "OddBid 경매", minimumPlayers: 3,
     description: "100코인으로 물건 5개에 입찰하고, 나만의 비밀 임무를 달성해 보세요.",
     rules: [
       "각자 100코인과 비밀 임무 하나를 받고, 물건 5개를 차례로 경매해요.",
@@ -41,7 +39,7 @@ export const gameOptions: Record<GameId, GameOption> = {
     scoring: "경매 5회 후 남은 코인, 낙찰품 가치, 달성한 임무 보너스를 더해요. 합계 1위는 공동 1위를 포함해 방 점수를 1점씩 얻어요.",
   },
   "nunchi-number": {
-    id: "nunchi-number", title: "눈치 넘버", minimumPlayers: 3, maximumPlayers: 6,
+    id: "nunchi-number", title: "눈치 넘버", minimumPlayers: 3,
     description: "10초 안에 숫자를 고르세요. 혼자 고른 가장 작은 숫자가 이겨요.",
     rules: [
       "매 라운드 10초 안에 1부터 6 중 하나를 몰래 골라요. 시간을 넘기면 그 라운드만 쉬어요.",
@@ -60,7 +58,7 @@ export const gameOptions: Record<GameId, GameOption> = {
     scoring: "31을 말하면 즉시 판이 끝나요. 그 사람은 0점, 함께 플레이한 나머지 사람은 모두 1점씩 얻어요.",
   },
   "one-more-card": {
-    id: "one-more-card", title: "한 장 더?", minimumPlayers: 2, maximumPlayers: 8,
+    id: "one-more-card", title: "한 장 더?", minimumPlayers: 2,
     description: "보석을 챙겨 나갈지, 다음 카드까지 남을지 결정하세요. 세 번의 탐험에서 가장 많이 챙기면 이겨요.",
     rules: [
       "보석 카드가 나오면 탐험에 남은 사람끼리 보석을 똑같이 나눠 들고, 나머지는 버려요.",

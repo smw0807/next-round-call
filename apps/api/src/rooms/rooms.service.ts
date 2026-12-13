@@ -14,20 +14,21 @@ import { RoomStorage, RoomStorageConflict } from "../room-storage/room-storage.j
 
 const closedConnectionRetentionMs = 60_000;
 const hostReconnectGraceMs = 5_000;
-const playerLimits = {
-  liar: { min: 3, max: Infinity, requirement: "방장을 포함해 3명 이상 접속해야 라이어 게임을 시작할 수 있어요." },
-  oddbid: { min: 3, max: 6, requirement: "OddBid는 방장을 포함해 3~6명이 접속해야 시작할 수 있어요." },
-  "nunchi-number": { min: 3, max: 6, requirement: "눈치 넘버는 방장을 포함해 3~6명이 접속해야 시작할 수 있어요." },
-  "baskin-31": { min: 2, max: Infinity, requirement: "베스킨라빈스31은 방장을 포함해 2명 이상 접속해야 시작할 수 있어요." },
-  "one-more-card": { min: 2, max: 8, requirement: "한 장 더?는 방장을 포함해 2~8명이 접속해야 시작할 수 있어요." },
-} satisfies Record<RoomGame["kind"], { min: number; max: number; requirement: string }>;
+const maxRoundPlayers = 10;
+const gameRequirements = {
+  liar: { name: "단어 라이어", minPlayers: 3 },
+  oddbid: { name: "OddBid 경매", minPlayers: 3 },
+  "nunchi-number": { name: "눈치 넘버", minPlayers: 3 },
+  "baskin-31": { name: "베스킨라빈스31", minPlayers: 2 },
+  "one-more-card": { name: "한 장 더?", minPlayers: 2 },
+} satisfies Record<RoomGame["kind"], { name: string; minPlayers: number }>;
 
 /**
  * 지원하는 게임 ID만 선택과 재경기 요청에서 허용한다.
  * @example isGameId("baskin-31")
  */
 const isGameId = (value: unknown): value is RoomGame["kind"] =>
-  typeof value === "string" && Object.hasOwn(playerLimits, value);
+  typeof value === "string" && Object.hasOwn(gameRequirements, value);
 
 /**
  * 세션과 별도로 각 대기실 문서가 만든 연결 식별자의 형식을 확인한다.
@@ -523,8 +524,10 @@ export class RoomsService implements OnModuleDestroy, OnApplicationBootstrap {
       throw new ConflictException("이번 경기에서 선택한 게임으로 다음 판을 시작해 주세요.");
     }
     const players = members.map(({ participant: { id, nickname } }) => ({ id, nickname }));
-    const limits = playerLimits[input.gameId];
-    if (players.length < limits.min || players.length > limits.max) throw new ConflictException(limits.requirement);
+    const { name, minPlayers } = gameRequirements[input.gameId];
+    if (players.length < minPlayers || players.length > maxRoundPlayers) {
+      throw new ConflictException(`${name} 게임을 시작하려면 방장을 포함해 ${minPlayers}~${maxRoundPlayers}명이 접속해야 해요.`);
+    }
     if (members.some(member => member.checkingAccount || member.accountUnavailable)) {
       throw new ConflictException("참가자의 로그인 상태를 확인하고 있어요. 잠시 후 다시 시작해 주세요.");
     }

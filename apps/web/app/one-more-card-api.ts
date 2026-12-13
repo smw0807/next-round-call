@@ -1,4 +1,4 @@
-import { isPositiveInteger, isRecord } from "./api-values";
+import { isPositiveInteger, isRecord, maximumGamePlayers } from "./api-values";
 
 export type ExpeditionCard = { type: "gems"; amount: number } | { type: "trap"; trap: "snake" | "rock" | "fire" };
 type Choice = "leave" | "continue";
@@ -42,7 +42,7 @@ const isExpedition = (value: unknown, index: number): value is Expedition =>
 // 진행 화면과 지난 판 결과에서 공통으로 사용할 공개 기록을 확인한다.
 const isBoard = (value: unknown): value is OneMoreCardResult & Record<string, unknown> =>
   isRecord(value) && value.kind === "one-more-card" && typeof value.roundId === "string" &&
-  Array.isArray(value.players) && value.players.length >= 2 && value.players.length <= 8 &&
+  Array.isArray(value.players) && value.players.length >= 2 && value.players.length <= maximumGamePlayers &&
   value.players.every((player: unknown) => isRecord(player) && typeof player.id === "string" && typeof player.nickname === "string") &&
   Array.isArray(value.expeditions) && value.expeditions.length <= 3 && value.expeditions.every(isExpedition) &&
   Array.isArray(value.standings) && value.standings.every((row: unknown) =>

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { maximumGamePlayers } from "../../api-values";
 import { parseTargetScore, type GameId, type Room } from "../../room-api";
 import { formatPlayerCount, gameOptions } from "./game-options";
 import { useGameMutation } from "./use-game-mutation";
@@ -16,7 +17,7 @@ export const GamePicker = ({ room, onRoom }: { room: Room; onRoom: (room: Room) 
   const selected = gameId && gameOptions[gameId];
   const count = room.participants.length;
   const playersNeeded = selected ? Math.max(0, selected.minimumPlayers - count) : 0;
-  const overCapacity = selected?.maximumPlayers !== undefined && count > selected.maximumPlayers;
+  const overCapacity = count > maximumGamePlayers;
   const targetScore = rematch ? parseTargetScore(target) : room.targetScore;
   const canStart = selected && playersNeeded === 0 && !overCapacity && targetScore !== null && !pending;
   const autoOpen = !rematch && !continuingId;
@@ -36,7 +37,7 @@ export const GamePicker = ({ room, onRoom }: { room: Room; onRoom: (room: Room) 
 
   const availability = <p className="game-note" role="status">현재 {count}명 접속 중
     {playersNeeded > 0 && ` · ${playersNeeded}명이 더 필요해요.`}
-    {overCapacity && ` · ${selected.maximumPlayers}명까지 시작할 수 있어요.`}</p>;
+    {overCapacity && ` · ${maximumGamePlayers}명까지 시작할 수 있어요.`}</p>;
   if (continuingId) {
     return (
       <form onSubmit={startRound}>

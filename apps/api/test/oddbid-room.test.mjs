@@ -3,27 +3,31 @@ import { test } from "node:test";
 import { RoomsService } from "../dist/rooms/rooms.service.js";
 import { createRoom, request, startGuest } from "./room-client.mjs";
 
-// 방 인원 제한은 첫 판과 다음 경기에서도 서버가 판 생성 전에 검사해야 한다.
-test("OddBid는 3~6명이 접속해야 시작하고 중단된 판에는 방 점수를 지급하지 않는다", async () => {
+// 정원을 초과한 방은 게임을 선택할 수 없고, 접속자가 줄면 같은 상태에서 시작할 수 있다.
+test("OddBid는 3~10명이 접속해야 시작하고 중단된 판에는 방 점수를 지급하지 않는다", async () => {
   const host = await startGuest();
   const room = await createRoom(host);
   const path = "/rooms/" + room.roomId;
   await request(path + "/start", host, {});
   const select = revision => request(path + "/games", host, { gameId: "oddbid", expectedRevision: revision });
   const guests = [];
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 10; i++) {
     guests.push(await startGuest());
     assert.equal((await request(path + "/join", guests[i], { nickname: "손님" + i })).status, 200);
     if (i === 0) assert.equal((await select(0)).status, 409);
   }
-  assert.equal((await select(0)).status, 409);
+  for (const gameId of ["liar", "oddbid", "nunchi-number", "baskin-31", "one-more-card"]) {
+    const response = await request(path + "/games", host, { gameId, expectedRevision: 0 });
+    assert.equal(response.status, 409, gameId);
+    assert.match((await response.json()).message, /10명/);
+  }
   const tab = { connectionId: "f".repeat(32) };
-  await request(path + "/presence", guests[5], tab);
-  await request(path + "/leave", guests[5], tab);
+  await request(path + "/presence", guests.at(-1), tab);
+  await request(path + "/leave", guests.at(-1), tab);
   const started = await select(0);
   assert.equal(started.status, 200);
   const { game } = await started.json();
-  assert.equal(game.players.length, 6);
+  assert.equal(game.players.length, 10);
   const cancel = await request(path + "/games/" + game.roundId + "/actions", host, { type: "cancel" });
   const canceled = await cancel.json();
   assert.equal(canceled.game, null);

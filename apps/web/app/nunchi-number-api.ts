@@ -1,4 +1,4 @@
-import { isPositiveInteger, isRecord } from "./api-values";
+import { isPositiveInteger, isRecord, maximumGamePlayers } from "./api-values";
 
 type NumberGroup = { number: number; playerIds: string[] };
 type TurnResult = { turnNumber: number; groups: NumberGroup[]; winnerId: string | null };
@@ -34,7 +34,7 @@ const isTurnResult = (value: unknown): value is TurnResult =>
 // 진행 화면과 결과 화면에서 공통으로 사용하는 참가 명단, 공개 기록, 득점을 검사한다.
 const isNumberBoard = (value: unknown): value is NunchiNumberResult & Record<string, unknown> =>
   isRecord(value) && value.kind === "nunchi-number" && typeof value.roundId === "string" &&
-  Array.isArray(value.players) && value.players.length >= 3 && value.players.length <= 6 &&
+  Array.isArray(value.players) && value.players.length >= 3 && value.players.length <= maximumGamePlayers &&
   value.players.every((player: unknown) => isRecord(player) &&
     typeof player.id === "string" && typeof player.nickname === "string") &&
   Array.isArray(value.rounds) && value.rounds.every(isTurnResult) &&
