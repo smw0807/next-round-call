@@ -1,3 +1,5 @@
+export const maximumGamePlayers = 10;
+
 /**
  * 서버 응답의 속성을 읽기 전에 객체인지 확인한다.
  * @example isRecord({ nickname: "다람쥐" })

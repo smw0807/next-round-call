@@ -66,8 +66,8 @@ test("한 장 더?는 선택을 숨기고 재접속·중복 요청 이후에도 
   assert.ok(rematch.matchLeaderboard.every(row => row.score === 0));
 });
 
-test("한 장 더?는 8명까지 시작하고, 중단된 판의 선택을 다음 판에 반영하지 않는다", async () => {
-  const [host, ...guests] = await Promise.all(Array.from({ length: 9 }, startGuest));
+test("한 장 더?는 10명까지 시작하고, 중단된 판의 선택을 다음 판에 반영하지 않는다", async () => {
+  const [host, ...guests] = await Promise.all(Array.from({ length: 11 }, startGuest));
   const { roomId } = await createRoom(host);
   const path = "/rooms/" + roomId;
   for (const [i, guest] of guests.entries()) await readRoom(path + "/join", guest, { nickname: "손님" + i });
@@ -75,10 +75,10 @@ test("한 장 더?는 8명까지 시작하고, 중단된 판의 선택을 다음
   const selection = { gameId: "one-more-card", expectedRevision: started.gameRevision };
   assert.equal((await request(path + "/games", host, selection)).status, 409);
   const connection = { connectionId: "b".repeat(32) };
-  await readRoom(path + "/presence", guests[7], connection);
-  assert.equal((await request(path + "/leave", guests[7], connection)).status, 204);
+  await readRoom(path + "/presence", guests.at(-1), connection);
+  assert.equal((await request(path + "/leave", guests.at(-1), connection)).status, 204);
   const { game } = await readRoom(path + "/games", host, selection);
-  assert.equal(game.players.length, 8);
+  assert.equal(game.players.length, 10);
   const actions = path + "/games/" + game.roundId + "/actions";
   const choice = { type: "choose", expeditionNumber: 1, cardNumber: 1, choice: "leave" };
   await readRoom(actions, guests[0], choice);
