@@ -8,6 +8,16 @@ export class MatchAccounts {
   private readonly firstAccounts = new Map<string, string | null>();
   private readonly seatByAccount = new Map<string, string>();
 
+  // 재시작 전 완료된 판의 참가·계정 귀속 순서를 그대로 복원한다.
+  constructor(entries: readonly (readonly [string, string | null])[] = []) {
+    this.includeCompletedRound(new Map(entries));
+  }
+
+  // 미완료 판은 제외하고 실제로 완료한 참가자의 최초 계정만 저장한다.
+  completedSeats() {
+    return [...this.firstAccounts.entries()];
+  }
+
   // 판 시작 명단은 방 입장 순서이므로 두 자리가 동시에 끝나면 앞선 자리를 선택한다.
   includeCompletedRound(accountsAtStart: ReadonlyMap<string, string | null>) {
     for (const [participantId, accountId] of accountsAtStart) {

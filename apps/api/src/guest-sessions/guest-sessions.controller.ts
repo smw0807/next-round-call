@@ -10,7 +10,7 @@ export class GuestSessionController {
   @Post()
   @HttpCode(204)
   @Header("Cache-Control", "private, no-store")
-  ensureSession(
+  async ensureSession(
     @Headers("cookie") cookies: string | undefined,
     @Headers("sec-fetch-site") requestSite: string | undefined,
     @Res({ passthrough: true }) response: ServerResponse,
@@ -19,8 +19,8 @@ export class GuestSessionController {
     if (requestSite === "cross-site") {
       throw new ForbiddenException("대기실에서 게스트 세션을 시작해 주세요.");
     }
-    if (!this.sessions.find(cookies)) {
-      response.setHeader("Set-Cookie", this.sessions.issueCookie());
+    if (!await this.sessions.find(cookies)) {
+      response.setHeader("Set-Cookie", await this.sessions.issueCookie());
     }
   }
 }
