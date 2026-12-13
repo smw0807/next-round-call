@@ -1,0 +1,75 @@
+name: Deploy API
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    name: Deploy to EC2
+    needs: ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+      INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+      DEPLOY_REGION: ${{ vars.AWS_REGION || 'ap-northeast-2' }}
+    steps:
+      - name: Check deployment settings
+        run: |
+          : "${ROLE_ARN:?Set the repository variable AWS_DEPLOY_ROLE_ARN}"
+          [[ "$INSTANCE_ID" =~ ^i-([0-9a-f]{8}|[0-9a-f]{17})$ ]] || {
+            echo "::error::Set the repository variable EC2_INSTANCE_ID to the target instance ID."
+            exit 1
+          }
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ env.ROLE_ARN }}
+          aws-region: ${{ env.DEPLOY_REGION }}
+          role-session-name: deploy-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Deploy the verified commit through Systems Manager
+        run: |
+          header="sudo -n -H -u ubuntu /bin/bash -s -- $GITHUB_SHA <<'NRC_DEPLOY_SCRIPT'"
+          jq -n --arg header "$header" --rawfile script scripts/deploy-api.sh '{
+            commands: [$header + "\n" + $script + "\nNRC_DEPLOY_SCRIPT"],
+            executionTimeout: ["1800"]
+          }' > "$RUNNER_TEMP/deploy.json"
+          command_id=$(aws ssm send-command --document-name AWS-RunShellScript \
+            --instance-ids "$INSTANCE_ID" --timeout-seconds 120 \
+            --parameters "file://$RUNNER_TEMP/deploy.json" --query Command.CommandId --output text)
+          echo "SSM command $command_id"
+
+          while true; do
+            if result=$(aws ssm get-command-invocation --command-id "$command_id" \
+              --instance-id "$INSTANCE_ID" --output json 2>"$RUNNER_TEMP/ssm-error"); then
+              status=$(jq -r .Status <<< "$result")
+              case "$status" in
+                Pending|InProgress|Delayed|Cancelling) ;;
+                *)
+                  jq -r '.StandardOutputContent, .StandardErrorContent' <<< "$result"
+                  echo "SSM status: $status"
+                  [[ "$status" == Success ]]
+                  exit
+                  ;;
+              esac
+            elif ! grep -q InvocationDoesNotExist "$RUNNER_TEMP/ssm-error"; then
+              cat "$RUNNER_TEMP/ssm-error" >&2
+              exit 1
+            fi
+            sleep 5
+          done
