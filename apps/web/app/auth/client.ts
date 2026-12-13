@@ -40,10 +40,10 @@ export const googleLoginEnabled = async () => {
  * @example safeReturnPath("/rooms/a51d9c") // "/rooms/a51d9c"
  */
 export const safeReturnPath = (value: unknown): string =>
-  typeof value === "string" && (value === "/history" || /^\/rooms\/[\w-]+$/.test(value)) ? value : "/";
+  typeof value === "string" && (value === "/history" || value === "/account/delete" || /^\/rooms\/[\w-]+$/.test(value)) ? value : "/";
 
 /**
- * 확인 메일이 새 탭에서 열려도 돌아갈 수 있게 방 경로만 보관한다.
+ * 확인 메일이 새 탭에서 열려도 돌아갈 수 있게 허용된 앱 경로를 보관한다.
  * @example const redirectTo = prepareAuthRedirect("/rooms/a51d9c");
  */
 export const prepareAuthRedirect = (next: string) => {

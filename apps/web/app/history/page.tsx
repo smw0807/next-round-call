@@ -93,7 +93,10 @@ const HistoryPage = ({ searchParams }: { searchParams: Promise<{ next?: string |
       {account === undefined ? <p role="status">계정을 확인하고 있어요…</p>
         : account ? <AccountHistory key={account.id} accountId={account.id} />
         : <p className="intro">내 전적을 보려면 <Link href="/login?next=/history">로그인</Link>해 주세요.</p>}
-      <Link className="auth-back" href={next.startsWith("/rooms/") ? next : "/"}>{next.startsWith("/rooms/") ? "방으로 돌아가기" : "첫 화면으로"}</Link>
+      <nav className="history-links" aria-label="내 전적 메뉴">
+        <Link href={next.startsWith("/rooms/") ? next : "/"}>{next.startsWith("/rooms/") ? "방으로 돌아가기" : "첫 화면으로"}</Link>
+        {account && <Link href="/account/delete">회원 탈퇴</Link>}
+      </nav>
     </main>
   );
 };
