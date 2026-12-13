@@ -22,21 +22,74 @@ type Phase =
   | { stage: "choosing"; endsAt: number }
   | { stage: "revealing"; endsAt: number; groups: NumberGroup[]; visibleCount: number; nextAt: number }
   | { stage: "result"; endsAt: null };
+type StoredNunchiNumber = {
+  kind: "nunchi-number"; roundId: string; players: Player[]; picks: [string, number][];
+  rounds: TurnResult[]; turnNumber: number; phase: Phase;
+  outcome: { standings: Standing[]; finishedAt: string } | null;
+};
 
 export class NunchiNumberGame {
   readonly kind = "nunchi-number";
-  readonly roundId = randomUUID();
-  private readonly picks = new Map<string, number>();
-  private readonly rounds: TurnResult[] = [];
+  readonly roundId: string;
+  private readonly players: Player[];
+  private readonly picks: Map<string, number>;
+  private readonly rounds: TurnResult[];
   private turnNumber = 1;
-  private phase: Phase = { stage: "choosing", endsAt: Date.now() + choosingMs };
+  private phase: Phase;
   private outcome: {
     result: CompletedNunchiNumberRound;
     finishedAt: string;
     pointsByParticipantId: ReadonlyMap<string, number>;
   } | null = null;
 
-  constructor(private readonly players: Player[]) {}
+  constructor(source: Player[] | StoredNunchiNumber) {
+    if (Array.isArray(source)) {
+      this.roundId = randomUUID();
+      this.players = source;
+      this.picks = new Map();
+      this.rounds = [];
+      this.phase = { stage: "choosing", endsAt: Date.now() + choosingMs };
+      return;
+    }
+    this.roundId = source.roundId;
+    this.players = source.players;
+    this.picks = new Map(source.picks);
+    this.rounds = source.rounds;
+    this.turnNumber = source.turnNumber;
+    this.phase = source.phase;
+    if (source.outcome) this.recordResult(source.outcome.standings, source.outcome.finishedAt);
+  }
+
+  // 아직 공개되지 않은 선택과 다음 숫자의 공개 시각까지 서버 전용 저장 문서에 담는다.
+  persist(): StoredNunchiNumber {
+    return {
+      kind: this.kind, roundId: this.roundId, players: this.players, picks: [...this.picks],
+      rounds: this.rounds, turnNumber: this.turnNumber, phase: this.phase,
+      outcome: this.outcome && { standings: this.outcome.result.standings, finishedAt: this.outcome.finishedAt },
+    };
+  }
+
+  // 정상적인 마감과 공개 범위인지 확인한 후, 재시작 전 라운드의 시각을 그대로 이어간다.
+  static restore(state: StoredNunchiNumber): NunchiNumberGame {
+    const phase = state.phase;
+    const finished = phase.stage === "result";
+    if (state.kind !== "nunchi-number" || !state.roundId || !Number.isInteger(state.turnNumber) ||
+        state.turnNumber < 1 || state.turnNumber > turnCount || finished !== Boolean(state.outcome) ||
+        state.rounds.length !== state.turnNumber - (finished ? 0 : 1)) {
+      throw new Error("저장된 눈치 넘버 진행 상태를 확인할 수 없습니다.");
+    }
+    if (finished) {
+      if (phase.endsAt !== null || state.turnNumber !== turnCount) throw new Error("저장된 결과가 올바르지 않습니다.");
+    } else if (!["choosing", "revealing"].includes(phase.stage) || !Number.isSafeInteger(phase.endsAt)) {
+      throw new Error("저장된 눈치 넘버 마감을 확인할 수 없습니다.");
+    }
+    if (phase.stage === "revealing" && (phase.groups.length !== numbers.length ||
+        !Number.isInteger(phase.visibleCount) || phase.visibleCount < 1 || phase.visibleCount > numbers.length ||
+        !Number.isSafeInteger(phase.nextAt) || phase.nextAt > phase.endsAt)) {
+      throw new Error("저장된 숫자 공개 순서를 확인할 수 없습니다.");
+    }
+    return new NunchiNumberGame(state);
+  }
 
   get stage() { return this.phase.stage; }
   get nextDeadline() { return this.phase.stage === "revealing" ? this.phase.nextAt : this.phase.endsAt; }
@@ -107,12 +160,17 @@ export class NunchiNumberGame {
       playerId: player.id, wins: this.rounds.filter(turn => turn.winnerId === player.id).length,
     })).sort((a, b) => b.wins - a.wins);
     const standings = scores.map(row => ({ ...row, awarded: row.wins > 0 && row.wins === scores[0].wins }));
+    this.recordResult(standings, new Date(deadline).toISOString());
+    this.phase = { stage: "result", endsAt: null };
+  }
+
+  // 확정된 승수와 순위에서 방 점수를 받을 참가자를 구성한다.
+  private recordResult(standings: Standing[], finishedAt: string) {
     this.outcome = {
       result: { kind: this.kind, roundId: this.roundId, players: this.players, rounds: this.rounds, standings },
-      finishedAt: new Date(deadline).toISOString(),
+      finishedAt,
       pointsByParticipantId: new Map(standings.filter(row => row.awarded).map(row => [row.playerId, 1])),
     };
-    this.phase = { stage: "result", endsAt: null };
   }
 
   // 전체 제출 수와 본인의 선택은 복구하되, 아직 공개할 차례가 오지 않은 숫자와 이름은 응답에서 제외한다.

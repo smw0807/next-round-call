@@ -1,6 +1,7 @@
 import "reflect-metadata";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { RoomsService } from "../dist/rooms/rooms.service.js";
 import { RoomStorageConflict } from "../dist/room-storage/room-storage.js";
 
@@ -51,3 +52,84 @@ for (const lostResponse of [false, true]) {
     assert.equal(JSON.parse(stored.state).matchHistory.length, 1);
   });
 }
+
+test("구버전 DB 방의 미완료 판만 한 번 중단하고 확정 점수로 다음 판을 연다", async t => {
+  const legacy = {
+    format: 1, phase: "playing", matchNumber: 2, matchGameId: "baskin-31",
+    matchHistory: [], targetScore: 4, finalWinnerIds: [],
+    hostId: "A", hostReconnectUntil: 0, gameRevision: 8, interruptedRound: true,
+    previousResult: null, drawnWords: [], completedSeats: [["A", null], ["B", null]],
+    members: [
+      { session: "host", participant: { id: "A", nickname: "방장" }, totalScore: 3, matchScore: 1 },
+      { session: "guest", participant: { id: "B", nickname: "손님" }, totalScore: 1, matchScore: 0 },
+    ],
+  };
+  let record = { version: 10, state: JSON.stringify(legacy) };
+  const storage = {
+    enabled: true, load: async () => record,
+    save: async (_id, version, state) => {
+      assert.equal(version, record.version);
+      record = { version: version + 1, state };
+      return record.version;
+    },
+  };
+  const rooms = new RoomsService({}, storage);
+  t.after(() => rooms.onModuleDestroy());
+  const lobby = await rooms.heartbeat("room", "host", "a".repeat(32));
+  assert.equal(lobby.gameRevision, 9);
+  assert.equal(lobby.game, null);
+  assert.equal(lobby.leaderboard[0].score, 3);
+  assert.equal(lobby.matchLeaderboard[0].score, 1);
+  await rooms.heartbeat("room", "guest", "b".repeat(32));
+  const opened = await rooms.selectGame("room", "host", { gameId: "baskin-31", expectedRevision: 9 });
+  assert.equal(opened.matchNumber, 2);
+  assert.equal(opened.game.lastNumber, 0);
+  assert.equal(JSON.parse(record.state).format, 2);
+});
+
+test("부팅 직후 DB 조회가 실패해도 접속 없이 지난 마감과 계정 전적 정산을 재개한다", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  let stored;
+  let lookups = 0;
+  const rows = [];
+  const storage = {
+    enabled: true,
+    load: async () => stored,
+    save: async (_id, version, state, results = []) => {
+      assert.equal(version, stored?.version ?? null);
+      stored = { version: (version ?? 0) + 1, state };
+      rows.push(...results);
+      return stored.version;
+    },
+    pendingTimedRooms: async () => {
+      if (++lookups === 1) throw new Error("DB 연결 대기");
+      return [roomId];
+    },
+  };
+  const history = {
+    identify: async () => ({ userId: "계정", expiresAt: Date.now() + 60_000 }), pending: () => false,
+  };
+  const first = new RoomsService(history, storage);
+  t.after(() => first.onModuleDestroy());
+  const { roomId, viewerId } = await first.create("host", "방장");
+  await first.join(roomId, "friend", "친구");
+  await first.join(roomId, "third", "셋째");
+  const goal = await first.withRoom(roomId, () => first.setTargetScore(roomId, "host", { targetScore: 1, expectedRevision: 0 }));
+  await first.start(roomId, "host", goal.gameRevision);
+  const { game } = await first.selectGame(roomId, "host", { gameId: "nunchi-number", expectedRevision: goal.gameRevision }, "로그인");
+  await first.withRoom(roomId, () => first.actInGame(roomId, game.roundId, "host", { type: "pick", turnNumber: 1, number: 1 }));
+  await first.onModuleDestroy();
+  t.mock.timers.tick(90_000);
+  const resumed = new RoomsService(history, storage);
+  t.after(() => resumed.onModuleDestroy());
+  resumed.onApplicationBootstrap();
+  await setImmediate();
+  assert.equal(JSON.parse(stored.state).phase, "playing");
+  t.mock.timers.tick(5_000);
+  await setImmediate();
+  assert.equal(lookups, 2);
+  assert.deepEqual(JSON.parse(stored.state).finalWinnerIds, [viewerId]);
+  t.mock.timers.tick(10_000);
+  await setImmediate();
+  assert.deepEqual(rows.map(({ userId, score, won }) => ({ userId, score, won })), [{ userId: "계정", score: 1, won: true }]);
+});

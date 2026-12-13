@@ -117,3 +117,54 @@ test("라운드 승수가 같은 최다 승자는 모두 방 점수 1점이고 3
   assert.ok(draw.completedRound.result.standings.every(row => row.wins === 0 && !row.awarded));
   assert.equal(draw.completedRound.pointsByParticipantId.size, 0);
 });
+
+test("눈치 넘버 복원은 비공개 선택, 부분 공개, 이전 라운드의 승수와 원래 마감 시각을 이어간다", t => {
+  let now = startTime;
+  t.mock.method(Date, "now", () => now);
+  let game = new NunchiNumberGame(players);
+  const viewers = [...players.map(player => player.id), "관전자"];
+  const restore = () => {
+    const before = viewers.map(id => game.snapshot(id));
+    const deadline = game.nextDeadline;
+    const result = game.completedRound;
+    game = NunchiNumberGame.restore(JSON.parse(JSON.stringify(game.persist())));
+    assert.deepEqual(viewers.map(id => game.snapshot(id)), before);
+    assert.equal(game.nextDeadline, deadline);
+    assert.deepEqual(game.completedRound, result);
+  };
+  const pick = (id, number) => game.act(id, { type: "pick", turnNumber: game.snapshot(id).turnNumber, number });
+  pick("A", 6);
+  now += 4_000;
+  restore();
+  assert.equal(pick("A", 6), false);
+  assert.throws(() => pick("A", 1), /확정/);
+  assert.equal(game.snapshot("관전자").myPick, null);
+  for (const [id, number] of [["B", 1], ["C", 2], ["D", 2]]) pick(id, number);
+  now += 2_000;
+  game.advance(now);
+  restore();
+  const reveal = game.snapshot("관전자");
+  assert.deepEqual(reveal.groups.map(group => group.number), [1, 2, 3]);
+  assert.ok(reveal.groups.every(group => !group.playerIds.includes("A")));
+  now = reveal.endsAt;
+  game.advance(now);
+  pick("C", 3);
+  restore();
+  assert.equal(game.snapshot("A").rounds[0].winnerId, "B");
+  now += 90_000;
+  game.advance(now);
+  restore();
+  assert.deepEqual(game.completedRound.result.rounds.map(turn => turn.winnerId), ["B", "C", null]);
+  assert.deepEqual([...game.completedRound.pointsByParticipantId], [["B", 1], ["C", 1]]);
+  assert.equal(game.completedRound.finishedAt, new Date(reveal.endsAt + 34_000).toISOString());
+  assert.equal(game.advance(now), false);
+});
+
+test("눈치 넘버 타이머는 알 수 없는 단계나 공개 시각으로 복원하지 않는다", () => {
+  const game = new NunchiNumberGame(players);
+  const state = game.persist();
+  assert.throws(() => NunchiNumberGame.restore({ ...state, phase: { stage: "다른 단계", endsAt: startTime } }));
+  game.advance(game.nextDeadline);
+  const revealing = game.persist();
+  assert.throws(() => NunchiNumberGame.restore({ ...revealing, phase: { ...revealing.phase, nextAt: null } }));
+});

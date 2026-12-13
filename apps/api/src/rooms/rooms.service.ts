@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, type OnModuleDestroy } from "@nestjs/common";
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, type OnModuleDestroy, type OnApplicationBootstrap } from "@nestjs/common";
 import { AccountHistoryService } from "../account-history/account-history.service.js";
 import { Baskin31Game } from "../games/baskin-31/baskin-31-game.js";
 import { LiarGame } from "../games/liar/liar-game.js";
@@ -61,8 +61,8 @@ const parseNickname = (input: unknown): string => {
   if (typeof input !== "string") {
     throw new BadRequestException("닉네임을 문자로 입력해 주세요.");
   }
-  if (/[\p{Cc}\u2028\u2029]/u.test(input)) {
-    throw new BadRequestException("닉네임은 줄바꿈이나 제어문자 없이 입력해 주세요.");
+  if (/[\p{Cc}\p{Cs}\u2028\u2029]/u.test(input)) {
+    throw new BadRequestException("닉네임은 줄바꿈 없이 표시 가능한 문자로 입력해 주세요.");
   }
   const nickname = input.trim();
   if (!nickname || [...nickname].length > 12) {
@@ -103,14 +103,42 @@ const requireCurrentRevision = (current: number, expected: unknown) => {
 };
 
 @Injectable()
-export class RoomsService implements OnModuleDestroy {
+export class RoomsService implements OnModuleDestroy, OnApplicationBootstrap {
   private readonly logger = new Logger(RoomsService.name);
   private readonly rooms = new Map<string, Room>();
   private readonly operations = new Map<string, Promise<void>>();
   private accountRequestNumber = 0;
   private stopping = false;
+  private recoveryTimer?: NodeJS.Timeout;
+  private recovering?: Promise<void>;
 
   constructor(private readonly history: AccountHistoryService, private readonly storage?: RoomStorage) {}
+
+  // API가 켜지면 브라우저의 첫 폴링 전에도 경매와 눈치 넘버의 시계를 복구한다.
+  onApplicationBootstrap() {
+    if (this.storage?.enabled) this.recovering = this.resumeTimers(this.storage);
+  }
+
+  // 방마다 독립적으로 복구하며 DB가 잠시 끊긴 경우 다음 시도에 누락된 타이머를 다시 찾는다.
+  private async resumeTimers(storage: RoomStorage) {
+    let retry = false;
+    try {
+      for (const id of await storage.pendingTimedRooms()) {
+        if (this.stopping) return;
+        try {
+          await this.withRoom(id, () => this.syncGame(this.findRoom(id)));
+        } catch {
+          retry = true;
+        }
+      }
+    } catch {
+      retry = true;
+    }
+    if (retry && !this.stopping) {
+      this.logger.warn("저장된 게임의 마감 시각을 다시 확인합니다.");
+      this.recoveryTimer = setTimeout(() => { this.recovering = this.resumeTimers(storage); }, 5_000).unref();
+    }
+  }
 
   // 같은 방의 HTTP 요청과 게임 타이머를 저장 완료까지 순서대로 처리한다. 다른 방은 기다리지 않는다.
   async withRoom<T>(id: string, action: () => T | Promise<T>): Promise<T> {
@@ -124,6 +152,7 @@ export class RoomsService implements OnModuleDestroy {
         if (!saved) throw new NotFoundException("방을 찾을 수 없습니다. 초대 링크를 확인해 주세요.");
         room = restoreRoom(id, saved);
         this.rooms.set(id, room);
+        if (room.game && "nextDeadline" in room.game) this.scheduleGame(room, room.game);
       }
       // 커밋 결과가 불확실하면 다음 행동이나 조회에 앞서 먼저 확정한다.
       if (room.retrySave) await this.saveRoom(room);
@@ -143,7 +172,7 @@ export class RoomsService implements OnModuleDestroy {
     }
   }
 
-  // 미완료 게임 객체와 접속 폴링은 메모리에 두고, 영속 필드가 변경된 경우에만 DB에 쓴다.
+  // 행동·마감·정산은 응답 전에 확정하고, 접속 폴링만으로 같은 상태를 다시 쓰지 않는다.
   private async saveRoom(room: Room) {
     if (!this.storage?.enabled) return;
     const state = serializeRoom(room);
@@ -170,6 +199,8 @@ export class RoomsService implements OnModuleDestroy {
   // 서버가 종료되면 방별 게임 타이머도 해제한다.
   async onModuleDestroy() {
     this.stopping = true;
+    clearTimeout(this.recoveryTimer);
+    await this.recovering;
     for (const room of this.rooms.values()) clearTimeout(room.gameTimer);
     await Promise.all(this.operations.values());
   }

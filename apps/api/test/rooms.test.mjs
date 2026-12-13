@@ -64,7 +64,7 @@ test("없는 방은 404이고 잘못된 닉네임으로는 참가자가 등록�
   const path = `/rooms/${room.roomId}`;
   assert.equal((await request("/rooms/missing")).status, 404);
   assert.equal((await request("/rooms/missing/join", guest, { nickname: "친구" })).status, 404);
-  for (const nickname of ["   ", "별".repeat(13), "하\n나", 1, null]) {
+  for (const nickname of ["   ", "별".repeat(13), "🌙".slice(0, 1), "하\n나", 1, null]) {
     const response = await request(`${path}/join`, guest, { nickname });
     assert.equal(response.status, 400);
     assert.ok((await response.json()).message.includes("닉네임"));

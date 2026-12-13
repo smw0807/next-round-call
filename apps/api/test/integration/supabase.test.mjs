@@ -96,7 +96,7 @@ test("두 계정의 개인 전적을 격리하고 서버 재시작 후 경기당
   process.env.DATABASE_URL = databaseUrl;
   app = await NestFactory.create(AppModule, { logger: false });
   await app.listen(0, "127.0.0.1");
-  const service = app.get(AccountHistoryService);
+  let service = app.get(AccountHistoryService);
   const waitStored = async (number, room = roomId) => {
     for (let i = 0; i < 400 && service.pending(room, number); i++) await delay(50);
     assert.equal(service.pending(room, number), false, "미전송 경기 " + number);
@@ -105,7 +105,7 @@ test("두 계정의 개인 전적을 격리하고 서버 재시작 후 경기당
   await waitStored(2);
   service.enqueue(rows);
   await waitStored(1);
-  const endpoint = await app.getUrl() + "/me/history";
+  let endpoint = await app.getUrl() + "/me/history";
   assert.equal((await fetch(endpoint)).status, 401);
   assert.equal((await fetch(endpoint, { headers: { Authorization: "Bearer invalid" } })).status, 401);
   const table = url + "/rest/v1/account_match_results";
@@ -165,7 +165,7 @@ test("두 계정의 개인 전적을 격리하고 서버 재시작 후 경기당
     { gameId: "liar", played: 1, wins: 0, losses: 1 },
     { gameId: "ranking-test", played: 34, wins: 16, losses: 18 },
   ]);
-  const origin = await app.getUrl();
+  let origin = await app.getUrl();
   const players = [];
   // 실제 게스트 쿠키와 로그인 토큰을 별도로 발급해 같은 방에서 비회원과 함께 플레이한다.
   for (const [index, nickname] of ["가", "나", "손님"].entries()) {
@@ -330,6 +330,46 @@ test("두 계정의 개인 전적을 격리하고 서버 재시작 후 경기당
       });
       assert.deepEqual(history.recent.filter(row => row.roomId === id).map(({ won, score }) => [won, score]),
         [[won, Number(won)]]);
+    }
+  });
+  await t.test("판 도중 API를 재시작하고 게스트 쿠키만으로 끝내도 판 시작 때의 두 계정에 한 번씩 정산한다", async () => {
+    const { id, path, hostId, guestId, room, act } = await startMatch("baskin-31", 1);
+    const { roundId } = room.game;
+    await act(roundId, host, { type: "say", expectedLastNumber: 0, count: 3 });
+    assert.equal(await db.accountMatchResult.count({ where: { roomId: id } }), 0);
+
+    await app.close();
+    app = await NestFactory.create(AppModule, { logger: false });
+    await app.listen(0, "127.0.0.1");
+    origin = await app.getUrl();
+    endpoint = origin + "/me/history";
+    service = app.get(AccountHistoryService);
+    const returning = players.map(({ headers }) => ({
+      headers: { cookie: headers.cookie, "Content-Type": "application/json" },
+    }));
+    for (const player of returning) {
+      const state = await request(player, path + "/presence", { connectionId: randomUUID().replaceAll("-", "") });
+      assert.equal(state.game.roundId, roundId);
+      assert.equal(state.game.lastNumber, 3);
+      assert.equal(state.game.currentPlayerId, room.game.players[1].id);
+    }
+    for (let turn = 1; turn < 10; turn++) {
+      await act(roundId, returning[turn % 3], { type: "say", expectedLastNumber: turn * 3, count: 3 });
+    }
+    const last = { type: "say", expectedLastNumber: 30, count: 1 };
+    const finished = await act(roundId, returning[1], last);
+    await act(roundId, returning[1], last, 409);
+    assert.deepEqual(finished.finalWinnerIds, [hostId, guestId]);
+    assert.equal(await db.accountMatchResult.count({ where: { roomId: id } }), 2);
+    for (const [index, account] of accounts.entries()) {
+      const won = index === 0;
+      const headers = { apikey: publicKey, Authorization: "Bearer " + account.token };
+      const stored = await fetch(table + "?select=match_number,game_id,won,score&room_id=eq." + id, { headers });
+      assert.equal(stored.status, 200);
+      assert.deepEqual(await stored.json(), [{ match_number: 1, game_id: "baskin-31", won, score: Number(won) }]);
+      const history = await request({ headers }, "/me/history");
+      assert.deepEqual(history.byGame.find(row => row.gameId === "baskin-31"),
+        { gameId: "baskin-31", played: 2, wins: won ? 2 : 0, losses: won ? 0 : 2 });
     }
   });
   // 같은 경기의 한 계정이 저장 전에 탈퇴해도 나머지 사용자의 전적은 남는다.
