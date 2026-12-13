@@ -6,6 +6,7 @@ import { LiarGame } from "../games/liar/liar-game.js";
 import { LiarWordPool } from "../games/liar/liar-word-pool.js";
 import { NunchiNumberGame } from "../games/nunchi-number/nunchi-number-game.js";
 import { OddBidGame } from "../games/oddbid/oddbid-game.js";
+import { OneMoreCardGame } from "../games/one-more-card/one-more-card-game.js";
 import { MatchAccounts } from "./match-accounts.js";
 import { applyRoundPoints, rankMembers } from "./room-scoring.js";
 
@@ -24,7 +25,7 @@ type Membership = {
   accountUnavailable?: boolean;
 };
 type TimedGame = OddBidGame | NunchiNumberGame;
-type RoomGame = LiarGame | TimedGame | Baskin31Game;
+type RoomGame = LiarGame | TimedGame | Baskin31Game | OneMoreCardGame;
 type CompletedMatch = {
   matchNumber: number;
   gameId: RoomGame["kind"];
@@ -60,6 +61,7 @@ const playerLimits = {
   oddbid: { min: 3, max: 6, requirement: "OddBid는 방장을 포함해 3~6명이 접속해야 시작할 수 있어요." },
   "nunchi-number": { min: 3, max: 6, requirement: "눈치 넘버는 방장을 포함해 3~6명이 접속해야 시작할 수 있어요." },
   "baskin-31": { min: 2, max: Infinity, requirement: "베스킨라빈스31은 방장을 포함해 2명 이상 접속해야 시작할 수 있어요." },
+  "one-more-card": { min: 2, max: 8, requirement: "한 장 더?는 방장을 포함해 2~8명이 접속해야 시작할 수 있어요." },
 } satisfies Record<RoomGame["kind"], { min: number; max: number; requirement: string }>;
 
 /**
@@ -439,6 +441,7 @@ export class RoomsService implements OnModuleDestroy {
     const accounts = new Map(members.map(({ participant, account }) =>
       [participant.id, account && account.expiresAt > now ? account.userId : null]));
     switch (input.gameId) {
+      case "one-more-card": return { game: new OneMoreCardGame(players), accounts };
       case "baskin-31": return { game: new Baskin31Game(players), accounts };
       case "nunchi-number": return { game: new NunchiNumberGame(players), accounts };
       case "oddbid": return { game: new OddBidGame(players), accounts };

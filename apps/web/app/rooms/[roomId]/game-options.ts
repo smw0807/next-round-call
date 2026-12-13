@@ -17,4 +17,8 @@ export const gameOptions: Record<GameId, { id: GameId; title: string; minimumPla
     id: "baskin-31", title: "베스킨라빈스31", minimumPlayers: 2,
     description: "차례대로 숫자를 1~3개씩 이어 말하세요. 31을 말하면 패배하고, 다른 참가자는 1점씩 얻어요.",
   },
+  "one-more-card": {
+    id: "one-more-card", title: "한 장 더?", minimumPlayers: 2, maximumPlayers: 8,
+    description: "보석을 챙겨 나갈지, 다음 카드까지 남을지 결정하세요. 세 번의 탐험에서 가장 많이 챙기면 이겨요.",
+  },
 };
