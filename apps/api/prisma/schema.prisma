@@ -26,16 +26,33 @@ model AccountMatchResult {
 
 // API가 발급한 게스트 쿠키의 해시만 저장한다.
 model GuestSession {
-  digest String @id
+  digest          String             @id
+  unusedExpiresAt DateTime?          @default(dbgenerated("(now() + interval '24 hours')")) @map("unused_expires_at") @db.Timestamptz(6)
+  rooms           RoomGuestSession[]
 
   @@map("guest_sessions")
 }
 
 // 방과 참가자, 점수를 하나의 버전으로 함께 확정한다.
 model StoredRoom {
-  id      String @id @db.Uuid
-  version Int
-  state   String
+  id             String             @id @db.Uuid
+  version        Int
+  state          String
+  lastActivityAt DateTime           @default(now()) @map("last_activity_at") @db.Timestamptz(6)
+  guests         RoomGuestSession[]
 
+  @@index([lastActivityAt], map: "stored_rooms_last_activity")
   @@map("stored_rooms")
+}
+
+// 방이 만료될 때 함께 삭제하고, 같은 세션이 복귀할 다른 방이 있는지 확인한다.
+model RoomGuestSession {
+  roomId String       @map("room_id") @db.Uuid
+  digest String
+  room   StoredRoom   @relation(fields: [roomId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  guest  GuestSession @relation(fields: [digest], references: [digest], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([roomId, digest])
+  @@index([digest], map: "room_guest_sessions_digest")
+  @@map("room_guest_sessions")
 }

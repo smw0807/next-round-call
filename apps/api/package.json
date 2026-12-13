@@ -10,6 +10,7 @@
     "test": "pnpm run build && node --test test/*.test.mjs",
     "test:supabase": "pnpm run build && node --test test/integration/supabase.test.mjs",
     "test:room-persistence": "pnpm run build && node --test test/integration/room-persistence.test.mjs",
+    "test:room-retention": "pnpm run build && node --test test/integration/room-retention.test.mjs",
     "start": "node dist/main.js",
     "typecheck": "pnpm run prisma:generate && tsc --noEmit"
   },
