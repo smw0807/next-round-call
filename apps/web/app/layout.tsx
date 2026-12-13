@@ -23,6 +23,12 @@ const RootLayout = ({ children }: Readonly<{ children: ReactNode }>) => (
         </header>
         {children}
       </AccountProvider>
+      <footer className="site-footer">
+        <nav aria-label="개인정보 안내">
+          <Link href="/privacy"><strong>개인정보 처리방침</strong></Link>
+          <Link href="/privacy/requests">개인정보 권리 행사 안내</Link>
+        </nav>
+      </footer>
     </body>
   </html>
 );
