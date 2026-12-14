@@ -12,4 +12,9 @@ export class SiteRedirectController {
     const { search } = new URL(request.url ?? "/", webHome);
     return { url: webHome + search };
   }
+
+  // 기본 도메인을 조회한 광고 크롤러를 웹의 ads.txt 원본으로 보낸다.
+  @Get("ads.txt")
+  @Redirect(webHome + "ads.txt", HttpStatus.MOVED_PERMANENTLY)
+  redirectToAdsTxt() {}
 }

@@ -23,7 +23,15 @@ test("www 없는 도메인의 루트는 쿼리를 유지해 웹으로 영구 이
   }
 });
 
-test("기존 API 경로와 다른 호스트에는 루트 리다이렉션을 적용하지 않는다", async () => {
+test("기본 도메인의 ads.txt 요청은 웹의 고정된 파일 주소로 영구 이동한다", async () => {
+  for (const method of ["GET", "HEAD"]) {
+    const response = await requestSite("/ads.txt", method);
+    assert.equal(response.statusCode, 301);
+    assert.equal(response.headers.location, "https://www.next-round-call.com/ads.txt");
+  }
+});
+
+test("기존 API 경로와 다른 호스트에는 웹 리다이렉션을 적용하지 않는다", async () => {
   const health = await requestSite("/health");
   assert.equal(health.statusCode, 200);
   assert.equal(health.headers.location, undefined);
@@ -32,6 +40,8 @@ test("기존 API 경로와 다른 호스트에는 루트 리다이렉션을 적�
     await requestSite("/", "POST"),
     await requestSite("/", "GET", "www.next-round-call.com"),
     await requestSite("/", "GET", "localhost"),
+    await requestSite("/ads.txt", "POST"),
+    await requestSite("/ads.txt", "GET", "www.next-round-call.com"),
   ]) {
     assert.equal(response.statusCode, 404);
     assert.equal(response.headers.location, undefined);

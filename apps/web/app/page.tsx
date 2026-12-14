@@ -10,6 +10,12 @@ export const metadata: Metadata = {
     "/",
   ),
   alternates: { canonical: "/" },
+  verification: {
+    other: {
+      "naver-site-verification": "6fb02c01e3d9ce5393acdf0f65864ae6faa02cb7",
+      "google-adsense-account": "ca-pub-2744752399044248",
+    },
+  },
 };
 
 // 첫 화면에서 게임 규칙을 확인하거나 닉네임으로 방을 만든다.
