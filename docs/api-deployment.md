@@ -20,11 +20,14 @@ Vercel 프로젝트의 Root Directory는 `apps/web`, Production Branch는 `main`
 
 웹 배포 후 메인 페이지의 원본 HTML `<head>`에서 `naver-site-verification`과 `google-adsense-account`를 확인한다. 애드센스 게시자 ID를 바꾸면 [메인 메타 태그](../apps/web/app/page.tsx)와 [ads.txt](../apps/web/public/ads.txt)를 함께 갱신한다.
 
-HTTPS의 `next-round-call.com/ads.txt`는 API가 `https://www.next-round-call.com/ads.txt`로 301 응답한다. HTTP 요청은 EC2의 Nginx가 직접 받으므로 `next-round-call.com`의 80번 포트 `server` 블록에 아래 규칙을 적용한다.
+HTTPS의 `next-round-call.com/ads.txt`는 API가 `https://www.next-round-call.com/ads.txt`로 301 응답한다. EC2의 Nginx는 기본 도메인의 HTTP 요청을 80번 포트의 기본 서버에서 받는다. 그 서버의 `location = /ads.txt`에서 호스트를 확인하고, 다른 호스트는 기존 정적 파일 조회 규칙을 따른다.
 
 ```nginx
 location = /ads.txt {
-    return 301 https://www.next-round-call.com/ads.txt;
+    if ($host = next-round-call.com) {
+        return 301 https://www.next-round-call.com/ads.txt;
+    }
+    try_files $uri $uri/ =404;
 }
 ```
 
