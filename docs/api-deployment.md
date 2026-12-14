@@ -14,6 +14,7 @@ Vercel 프로젝트의 Root Directory는 `apps/web`, Production Branch는 `main`
 1. **Deployments**에서 Production 배포의 소스 커밋이 배포하려는 `main` SHA와 일치하는지 확인한다. Preview에만 해당 SHA가 있으면 프로젝트에서 그 커밋으로 Production 배포를 만든다. [Vercel 배포 안내](https://vercel.com/docs/deployments)
 2. 빌드가 Ready가 되면 운영 도메인이 그 배포에 연결됐는지 확인한다. 운영 메인의 HTML에는 검색 제목·설명과 웹 대표 URL이 있고, 초대 링크에는 해당 방의 OG URL, 초대 문구, 공통 이미지와 `noindex`가 있다. 카카오톡 크롤러의 사용자 에이전트로도 최초 HTML의 `<head>`에서 읽을 수 있다.
 3. 운영 도메인의 [공유 이미지](https://www.next-round-call.com/share/next-round-call.jpg)와 [파비콘](https://www.next-round-call.com/favicon.ico)이 각각 JPEG와 ICO를 HTTP 200으로 반환하는지 확인한다.
+4. `curl -sSI 'https://next-round-call.com/?from=link'`의 상태는 308이고 `Location`은 `https://www.next-round-call.com/?from=link`여야 한다. 이 경로는 EC2의 NestJS가 처리하므로 Nginx의 HTTPS 프록시는 원래 호스트를 전달해야 한다(`proxy_set_header Host $host;`). 같은 호스트의 `/health`는 계속 200을 반환한다.
 
 ## EC2 준비
 
