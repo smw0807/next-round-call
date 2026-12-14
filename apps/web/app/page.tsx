@@ -5,8 +5,8 @@ import { createShareMetadata } from "./share-metadata";
 
 export const metadata: Metadata = {
   ...createShareMetadata(
-    "다음판 콜? | 친구와 링크로 즐기는 웹 파티게임",
-    "방을 만들고 친구에게 초대 링크를 보내세요. 로그인 없이 단어 라이어, 눈치 넘버 등 5가지 미니게임을 함께 즐길 수 있어요.",
+    "다음판 콜? | 친구와 하는 온라인 파티게임",
+    "친구와 미니게임으로 내기 하는 사이트예요. 초대 링크 하나로 모여 단어 라이어, 베스킨라빈스31 등 게임을 설치나 로그인 없이 즐겨 보세요.",
     "/",
   ),
   alternates: { canonical: "/" },
@@ -22,7 +22,10 @@ export const metadata: Metadata = {
 const HomePage = () => (
   <main className="panel">
     <div className="panel-heading"><h1>방 만들기</h1><GameRulesGuide /></div>
-    <p className="intro">방에서 쓸 닉네임을 정하고, 초대 링크로 친구를 불러보세요.</p>
+    <p className="intro">
+      닉네임으로 방을 만들고 친구에게 초대 링크를 보내세요.
+      둘이서 커피 내기를 할 땐 베스킨라빈스31, 셋이 모여 점심 내기를 할 땐 라이어 게임은 어때요?
+    </p>
     <CreateRoomForm />
   </main>
 );
