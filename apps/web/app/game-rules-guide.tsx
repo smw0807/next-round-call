@@ -1,3 +1,5 @@
+"use client";
+
 import { useId, useRef } from "react";
 import { formatPlayerCount, gameOptions } from "./rooms/[roomId]/game-options";
 
