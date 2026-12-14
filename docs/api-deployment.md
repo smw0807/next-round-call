@@ -16,6 +16,23 @@ Vercel 프로젝트의 Root Directory는 `apps/web`, Production Branch는 `main`
 3. 운영 도메인의 [공유 이미지](https://www.next-round-call.com/share/next-round-call.jpg)와 [파비콘](https://www.next-round-call.com/favicon.ico)이 각각 JPEG와 ICO를 HTTP 200으로 반환하는지 확인한다.
 4. `curl -sSI 'https://next-round-call.com/?from=link'`의 상태는 308이고 `Location`은 `https://www.next-round-call.com/?from=link`여야 한다. 이 경로는 EC2의 NestJS가 처리하므로 Nginx의 HTTPS 프록시는 원래 호스트를 전달해야 한다(`proxy_set_header Host $host;`). 같은 호스트의 `/health`는 계속 200을 반환한다.
 
+### 검색·광고 서비스 소유 확인
+
+웹 배포 후 메인 페이지의 원본 HTML `<head>`에서 `naver-site-verification`과 `google-adsense-account`를 확인한다. 애드센스 게시자 ID를 바꾸면 [메인 메타 태그](../apps/web/app/page.tsx)와 [ads.txt](../apps/web/public/ads.txt)를 함께 갱신한다.
+
+HTTPS의 `next-round-call.com/ads.txt`는 API가 `https://www.next-round-call.com/ads.txt`로 301 응답한다. EC2의 Nginx는 기본 도메인의 HTTP 요청을 80번 포트의 기본 서버에서 받는다. 그 서버의 `location = /ads.txt`에서 호스트를 확인하고, 다른 호스트는 기존 정적 파일 조회 규칙을 따른다.
+
+```nginx
+location = /ads.txt {
+    if ($host = next-round-call.com) {
+        return 301 https://www.next-round-call.com/ads.txt;
+    }
+    try_files $uri $uri/ =404;
+}
+```
+
+Nginx 설정을 바꿨다면 `sudo nginx -t && sudo systemctl reload nginx`로 적용한다. 배포 후 `curl -fsSL http://next-round-call.com/ads.txt`와 `curl -fsSL https://next-round-call.com/ads.txt`가 모두 같은 게시자 정보를 반환하는지 확인한다. [Google의 ads.txt 크롤링 안내](https://support.google.com/adsense/answer/7679060?hl=ko)
+
 ## EC2 준비
 
 아래는 이미 API를 실행하는 Ubuntu 서버를 자동 배포에 연결하는 절차다. [배포 스크립트](../scripts/deploy-api.sh)는 `ubuntu` 사용자의 홈에 있는 `next-round-call` 체크아웃과 `next-round-call-api.service`를 사용한다. Node.js 24.x(24.15.0 이상), pnpm 12.18.0, 빌드된 API와 `apps/api/.env`가 필요하다.
