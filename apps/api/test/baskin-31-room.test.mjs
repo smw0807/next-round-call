@@ -94,9 +94,19 @@ test("31을 말한 사람만 패배하고 승자들은 한 번씩 득점하며 �
   assert.deepEqual(Object.fromEntries(finished.leaderboard.map(row => [row.id, row.score])),
     { [aId]: 1, [bId]: 0, [cId]: 1, [watcherId]: 0 });
   assert.equal(finished.matchHistory.length, 1);
-  const next = await readRoom(path + "/matches", a, {
-    gameId: "liar", targetScore: 2, expectedRevision: finished.gameRevision,
-  });
+  const selection = { gameId: "liar", targetScore: 2, expectedRevision: finished.gameRevision };
+  const preview = await readRoom(path + "/game-selection", a, selection);
+  assert.equal(preview.phase, "finished");
+  assert.equal(preview.matchGameId, "baskin-31");
+  assert.equal(preview.targetScore, 1);
+  assert.deepEqual(preview.matchHistory, finished.matchHistory);
+  assert.deepEqual(preview.pendingGame, { gameId: "liar", targetScore: 2 });
+  assert.deepEqual((await readRoom(path, watcher)).pendingGame, preview.pendingGame);
+  assert.equal((await request(path + "/matches", a, selection)).status, 409);
+  const confirm = { ...selection, expectedRevision: preview.gameRevision };
+  assert.equal((await request(path + "/matches", a, { ...confirm, targetScore: 1 })).status, 409);
+  const next = await readRoom(path + "/matches", a, confirm);
+  assert.equal(next.pendingGame, null);
   assert.equal(next.game.kind, "liar");
   assert.deepEqual(next.previousResult, finished.previousResult);
   assert.deepEqual(next.leaderboard, finished.leaderboard);

@@ -39,6 +39,7 @@ export type Room = {
   phase: "waiting" | "playing" | "finished";
   matchNumber: number;
   matchGameId: RoomGame["kind"] | null;
+  pendingGame: { gameId: RoomGame["kind"]; targetScore: number } | null;
   matchHistory: readonly CompletedMatch[];
   targetScore: number;
   finalWinnerIds: string[];
@@ -76,7 +77,7 @@ export const createMembership = (nickname: string): Membership => ({
 // 게임 내부 상태와 판 시작 때의 전적 소유자를 같은 방 버전에 기록한다. 각 탭은 복귀 후 접속을 다시 알린다.
 const roomRecord = (room: Room) => ({
   format: 2, lastActivityAt: room.lastActivityAt, phase: room.phase, matchNumber: room.matchNumber, matchGameId: room.matchGameId,
-  matchHistory: room.matchHistory, targetScore: room.targetScore, finalWinnerIds: room.finalWinnerIds,
+  pendingGame: room.pendingGame, matchHistory: room.matchHistory, targetScore: room.targetScore, finalWinnerIds: room.finalWinnerIds,
   hostId: room.host?.participant.id ?? null, hostReconnectUntil: room.hostReconnectUntil,
   gameRevision: room.gameRevision, game: room.game?.persist() ?? null,
   roundAccounts: room.game ? [...room.roundAccounts] : [],
@@ -93,7 +94,7 @@ const roomRecord = (room: Room) => ({
  */
 export const serializeRoom = (room: Room) => JSON.stringify(roomRecord(room));
 
-type RoomRecord = ReturnType<typeof roomRecord>;
+type RoomRecord = Omit<ReturnType<typeof roomRecord>, "pendingGame"> & { pendingGame?: Room["pendingGame"] };
 type LegacyRoomRecord = Omit<RoomRecord, "format" | "game" | "roundAccounts"> & { format: 1; interruptedRound: boolean };
 
 // 같은 종류의 엔진에만 저장 상태를 전달하며, 모르는 버전의 게임을 새 판으로 덮어쓰지 않는다.
@@ -142,7 +143,7 @@ export const restoreRoom = (id: string, saved: { version: number; state: string;
     }
     return {
       id, saved, lastActivityAt: saved.lastActivityAt ?? record.lastActivityAt ?? Date.now(), phase: record.phase, matchNumber: record.matchNumber, matchGameId: record.matchGameId,
-      matchHistory: record.matchHistory, targetScore: record.targetScore, finalWinnerIds: record.finalWinnerIds,
+      pendingGame: record.pendingGame ?? null, matchHistory: record.matchHistory, targetScore: record.targetScore, finalWinnerIds: record.finalWinnerIds,
       // 방장보다 다른 탭이 먼저 재연결될 수 있다. 명시적으로 떠난 방장의 기존 기한은 연장하지 않는다.
       host, hostReconnectUntil: host ? record.hostReconnectUntil || Date.now() + presenceTimeoutMs : 0,
       participantsBySession, gameRevision: record.gameRevision + (record.format === 1 && record.interruptedRound ? 1 : 0),

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { roomRetentionMs } from "../dist/rooms/room-retention.js";
+import { restoreRoom } from "../dist/rooms/room-state.js";
 import { RoomsService } from "../dist/rooms/rooms.service.js";
 import { RoomStorageConflict } from "../dist/room-storage/room-storage.js";
 
@@ -34,9 +35,15 @@ for (const lostResponse of [false, true]) {
     const run = action => rooms.withRoom(roomId, action);
     const guest = await rooms.join(roomId, "guest", "친구");
     const goal = await run(() => rooms.setTargetScore(roomId, "host", { targetScore: 1, expectedRevision: 0 }));
-    await rooms.start(roomId, "host", goal.gameRevision, "로그인");
-    const { game } = await rooms.selectGame(roomId, "host", {
+    const selected = await run(() => rooms.setGameSelection(roomId, "host", {
       gameId: "baskin-31", expectedRevision: goal.gameRevision,
+    }));
+    const restored = restoreRoom(roomId, stored);
+    assert.equal(restored.phase, "waiting");
+    assert.equal(restored.game, null);
+    assert.deepEqual(restored.pendingGame, { gameId: "baskin-31", targetScore: 1 });
+    const { game } = await rooms.selectGame(roomId, "host", {
+      gameId: "baskin-31", expectedRevision: selected.gameRevision,
     }, "로그인");
     const say = (session, last, count) => run(() => rooms.actInGame(roomId, game.roundId, session, {
       type: "say", expectedLastNumber: last, count,
@@ -78,6 +85,7 @@ test("구버전 DB 방의 미완료 판만 한 번 중단하고 확정 점수로
   t.after(() => rooms.onModuleDestroy());
   const lobby = await rooms.heartbeat("room", "host", "a".repeat(32));
   assert.equal(lobby.gameRevision, 9);
+  assert.equal(lobby.pendingGame, null);
   assert.equal(lobby.game, null);
   assert.equal(lobby.leaderboard[0].score, 3);
   assert.equal(lobby.matchLeaderboard[0].score, 1);

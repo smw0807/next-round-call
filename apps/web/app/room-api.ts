@@ -44,6 +44,7 @@ export type Room = {
   phase: "waiting" | "playing" | "finished";
   matchNumber: number;
   matchGameId: GameId | null;
+  pendingGame: { gameId: GameId; targetScore: number } | null;
   matchLeaderboard: LeaderboardEntry[];
   matchHistory: MatchResult[];
   targetScore: number;
@@ -102,6 +103,13 @@ const isLeaderboard = (value: unknown): value is LeaderboardEntry[] =>
  */
 const isGameId = (value: unknown): value is GameId =>
   value === "liar" || value === "oddbid" || value === "nunchi-number" || value === "baskin-31" || value === "one-more-card";
+
+/**
+ * 참가자에게 공개된 다음 경기의 게임과 목표 점수를 확인한다.
+ * @example isPendingGame(body.pendingGame)
+ */
+const isPendingGame = (value: unknown): value is Room["pendingGame"] =>
+  value === null || (isRecord(value) && isGameId(value.gameId) && isPositiveInteger(value.targetScore));
 
 /**
  * 종료된 방의 승자 ID가 순위표의 참가자와 모두 연결되는지 확인한다.
@@ -211,7 +219,7 @@ export const requestRoom = async (path: string, options: RequestInit): Promise<R
   const body = await request(path, { ...options, headers });
   if (!isRecord(body) || typeof body.roomId !== "string" || typeof body.viewerId !== "string" ||
       (body.phase !== "waiting" && body.phase !== "playing" && body.phase !== "finished") ||
-      !isPositiveInteger(body.targetScore) || !isPositiveInteger(body.matchNumber) ||
+      !isPositiveInteger(body.targetScore) || !isPositiveInteger(body.matchNumber) || !isPendingGame(body.pendingGame) ||
       (body.matchGameId !== null && !isGameId(body.matchGameId)) ||
       !Array.isArray(body.participants) || !body.participants.every(isParticipant) ||
       !isLeaderboard(body.leaderboard) || !isLeaderboard(body.matchLeaderboard) ||
@@ -229,7 +237,7 @@ export const requestRoom = async (path: string, options: RequestInit): Promise<R
   return {
     roomId: body.roomId, viewerId: body.viewerId, phase: body.phase,
     targetScore: body.targetScore, finalWinnerIds: body.finalWinnerIds,
-    matchNumber: body.matchNumber, matchGameId: body.matchGameId,
+    matchNumber: body.matchNumber, matchGameId: body.matchGameId, pendingGame: body.pendingGame,
     matchLeaderboard: body.matchLeaderboard, matchHistory: body.matchHistory,
     participants: body.participants, leaderboard: body.leaderboard, gameRevision: body.gameRevision, game: body.game,
     previousResult: body.previousResult,

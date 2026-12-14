@@ -68,6 +68,21 @@ export class RoomsController {
     return this.rooms.withRoom(roomId, () => this.rooms.setTargetScore(roomId, session, input));
   }
 
+  // 첫 판을 열기 전에 방장이 선택한 게임을 대기 중인 참가자에게 공유한다.
+  @Post(":roomId/game-selection")
+  @HttpCode(200)
+  @Header("Cache-Control", "private, no-store")
+  async setGameSelection(
+    @Param("roomId") roomId: string,
+    @Headers("cookie") cookies: string | undefined,
+    @Headers("content-type") contentType: string | undefined,
+    @Body() input: unknown,
+  ) {
+    requireJson(contentType);
+    const session = await this.sessions.find(cookies);
+    return this.rooms.withRoom(roomId, () => this.rooms.setGameSelection(roomId, session, input));
+  }
+
   // 요청자의 서버 세션으로 방장 권한을 확인하고 현재 방의 게임을 시작한다.
   @Post(":roomId/start")
   @HttpCode(200)

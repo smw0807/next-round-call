@@ -335,3 +335,44 @@ test("방장의 동시 시작 요청은 같은 진행 상태를 반환하고 입
   assert.equal((await request(`${path}/start`, guest, {})).status, 403);
   assert.deepEqual(await (await start()).json(), { ...joined, viewerId: room.viewerId });
 });
+
+test("게임 선택은 대기실에 공유되고 방장이 시작을 확정할 때 접속 중인 참가자로 첫 판을 연다", async () => {
+  const [host, guest] = await Promise.all([startGuest(), startGuest()]);
+  const initial = await createRoom(host);
+  const path = `/rooms/${initial.roomId}`;
+  const selection = { gameId: "liar", expectedRevision: initial.gameRevision };
+  const select = (session, input) => request(path + "/game-selection", session, input);
+  const start = (session, input) => request(path + "/games", session, input);
+
+  assert.equal(initial.pendingGame, null);
+  assert.equal((await start(host, selection)).status, 409);
+  assert.equal((await select(guest, selection)).status, 403);
+  assert.equal((await select(host, { ...selection, gameId: "unknown" })).status, 400);
+  const selected = await (await select(host, selection)).json();
+  assert.deepEqual(selected.pendingGame, { gameId: "liar", targetScore: 3 });
+  assert.equal(selected.phase, "waiting");
+  assert.equal(selected.game, null);
+  assert.equal(selected.matchGameId, null);
+  const joined = await (await request(path + "/join", guest, { nickname: "친구" })).json();
+  assert.deepEqual(joined.pendingGame, selected.pendingGame);
+  assert.equal((await select(guest, { ...selection, expectedRevision: selected.gameRevision })).status, 403);
+  assert.equal((await start(host, { ...selection, expectedRevision: selected.gameRevision })).status, 409);
+  assert.equal((await select(host, { gameId: "one-more-card", expectedRevision: initial.gameRevision })).status, 409);
+
+  const replaced = await (await select(host, { gameId: "baskin-31", expectedRevision: selected.gameRevision })).json();
+  const goal = await (await request(path + "/target-score", host, { targetScore: 5, expectedRevision: replaced.gameRevision })).json();
+  assert.deepEqual(goal.pendingGame, { gameId: "baskin-31", targetScore: 5 });
+  assert.deepEqual((await (await request(path, guest)).json()).pendingGame, goal.pendingGame);
+  assert.equal((await start(host, { gameId: "baskin-31", expectedRevision: replaced.gameRevision })).status, 409);
+  assert.equal((await start(host, { gameId: "one-more-card", expectedRevision: goal.gameRevision })).status, 409);
+  const confirm = { gameId: "baskin-31", expectedRevision: goal.gameRevision };
+  assert.equal((await start(guest, confirm)).status, 403);
+  const results = await Promise.all([start(host, confirm), start(host, confirm)]);
+  assert.deepEqual(results.map(response => response.status).sort(), [200, 409]);
+  const opened = await (await request(path, guest)).json();
+  assert.equal(opened.phase, "playing");
+  assert.equal(opened.pendingGame, null);
+  assert.equal(opened.game.kind, "baskin-31");
+  assert.deepEqual(opened.game.players.map(player => player.id), [initial.viewerId, joined.viewerId]);
+  assert.equal((await select(host, { gameId: "liar", expectedRevision: opened.gameRevision })).status, 409);
+});

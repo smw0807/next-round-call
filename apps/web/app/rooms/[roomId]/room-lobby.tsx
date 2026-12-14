@@ -6,7 +6,7 @@ import { NicknameForm } from "../../nickname-form";
 import { GameRulesGuide } from "../../game-rules-guide";
 import { useAccount } from "../../auth/account-provider";
 import { enterRoom, RoomApiError, type Room } from "../../room-api";
-import { GamePicker } from "./game-picker";
+import { GamePicker, PendingGame } from "./game-picker";
 import { gameOptions } from "./game-options";
 import { LiarRound, RoundResult } from "./liar-round";
 import { OddBidRound, OddBidStandings } from "./oddbid-round";
@@ -197,8 +197,9 @@ const LobbyForAccount = ({ roomId, signedIn }: { roomId: string; signedIn: boole
       {(!waiting || !isHost) && <p className="room-target">{room.matchNumber}번째 경기 · 목표 점수 <strong>{room.targetScore}점</strong></p>}
       {waiting && <>
         <p className="intro">{isHost ? "초대 링크를 친구에게 보내 함께 모이세요." : "방장이 게임을 시작하기를 기다리고 있어요."}</p>
-        {roomInfo}
+        <PendingGame room={room} />
         {isHost && <RoomSetup key={room.viewerId} room={room} onRoom={applyGameResponse} />}
+        {roomInfo}
       </>}
       {room.phase === "playing" && <>
         {game?.kind === "oddbid" && <OddBidRound key={game.roundId} room={room} game={game} isHost={isHost} onRoom={applyGameResponse} />}
@@ -206,8 +207,9 @@ const LobbyForAccount = ({ roomId, signedIn }: { roomId: string; signedIn: boole
         {game?.kind === "baskin-31" && <Baskin31Round key={game.roundId} room={room} game={game} isHost={isHost} onRoom={applyGameResponse} />}
         {game?.kind === "one-more-card" && <OneMoreCardRound key={game.roundId} room={room} game={game} isHost={isHost} onRoom={applyGameResponse} />}
         {game?.kind === "liar" && <LiarRound key={`${room.viewerId}-${game.roundId}`} room={room} game={game} isHost={isHost} onRoom={applyGameResponse} />}
-        {!game && <p className="intro">{room.matchGameId ? "다음 판을 기다리고 있어요." :
+        {!game && !room.pendingGame && <p className="intro">{room.matchGameId ? "다음 판을 기다리고 있어요." :
             isHost ? "함께 플레이할 게임을 선택해 주세요." : "방장이 이번 경기의 게임을 선택하고 있어요."}</p>}
+        {!game && !room.matchGameId && <PendingGame room={room} />}
         {isHost && (!game || game.stage === "result") &&
           <GamePicker key={`picker-${game?.roundId ?? room.matchNumber}`} room={room} onRoom={applyGameResponse} />}
         {previousResult && previousResult.roundId !== game?.roundId &&
@@ -215,6 +217,7 @@ const LobbyForAccount = ({ roomId, signedIn }: { roomId: string; signedIn: boole
         {game ? <details className="room-details"><summary>방 초대 및 접속자</summary>{roomInfo}</details> : roomInfo}
       </>}
       <RoomLeaderboard room={room}>
+        {finished && <PendingGame room={room} />}
         {finished && isHost && <GamePicker key={room.matchNumber} room={room} onRoom={applyGameResponse} />}
       </RoomLeaderboard>
       {finished && <>
