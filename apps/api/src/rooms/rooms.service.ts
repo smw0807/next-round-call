@@ -288,7 +288,7 @@ export class RoomsService implements OnModuleDestroy, OnApplicationBootstrap {
     const host = createMembership(nickname);
     const room: Room = {
       id: randomUUID(), lastActivityAt: Date.now(), phase: "waiting", participantsBySession: new Map([[session, host]]), host, hostReconnectUntil: 0,
-      matchNumber: 1, matchGameId: null, matchHistory: [],
+      matchNumber: 1, matchGameId: null, pendingGame: null, matchHistory: [],
       targetScore: 3, finalWinnerIds: [], game: null, gameRevision: 0, previousResult: null,
       liarWordPool: new LiarWordPool(), roundAccounts: new Map(), matchAccounts: new MatchAccounts(),
     };
@@ -392,6 +392,28 @@ export class RoomsService implements OnModuleDestroy, OnApplicationBootstrap {
     requireCurrentRevision(room.gameRevision, settings.expectedRevision);
     if (room.targetScore !== targetScore) {
       room.targetScore = targetScore;
+      if (room.pendingGame) room.pendingGame = { ...room.pendingGame, targetScore };
+      room.gameRevision++;
+      this.recordActivity(room);
+    }
+    return this.snapshot(room, viewer);
+  }
+
+  // 인원·역할·점수는 시작 시점에 확정하고 선택 단계에서는 다음 게임만 공개한다.
+  setGameSelection(id: string, session: string | undefined, input: unknown) {
+    const room = this.findRoom(id);
+    const viewer = this.requireMember(room, session);
+    this.requireHost(room, viewer);
+    if (room.phase === "playing" && room.matchGameId !== null) {
+      throw new ConflictException("이번 경기가 끝난 뒤 다른 게임을 선택할 수 있어요.");
+    }
+    if (!isGameInput(input) || !isGameId(input.gameId)) {
+      throw new BadRequestException("지원하는 게임을 선택해 주세요.");
+    }
+    requireCurrentRevision(room.gameRevision, input.expectedRevision);
+    const targetScore = room.phase === "finished" ? parseTargetScore(input.targetScore) : room.targetScore;
+    if (room.pendingGame?.gameId !== input.gameId || room.pendingGame.targetScore !== targetScore) {
+      room.pendingGame = { gameId: input.gameId, targetScore };
       room.gameRevision++;
       this.recordActivity(room);
     }
@@ -427,10 +449,12 @@ export class RoomsService implements OnModuleDestroy, OnApplicationBootstrap {
         complete: account => {
           this.syncGame(room);
           const members = this.requireHost(room, viewer);
-          if (room.phase !== "playing" || (room.game && room.game.stage !== "result")) {
+          if (room.phase === "finished" || (room.phase === "waiting" && !room.pendingGame) ||
+              (room.game && room.game.stage !== "result")) {
             throw new ConflictException("현재 방 상태에서는 새 판을 시작할 수 없어요.");
           }
           const { game, accounts } = this.prepareRound(room, members, input);
+          room.phase = "playing";
           this.openRound(room, game, accounts);
           return this.snapshot(room, viewer, account);
         },
@@ -610,6 +634,10 @@ export class RoomsService implements OnModuleDestroy, OnApplicationBootstrap {
       throw new BadRequestException("지원하는 게임을 선택해 주세요.");
     }
     requireCurrentRevision(room.gameRevision, input.expectedRevision);
+    if (room.pendingGame && (room.pendingGame.gameId !== input.gameId ||
+        (room.phase === "finished" && room.pendingGame.targetScore !== input.targetScore))) {
+      throw new ConflictException("참가자에게 공유한 게임과 목표 점수를 확인해 주세요.");
+    }
     if (room.phase === "playing" && room.matchGameId !== null && room.matchGameId !== input.gameId) {
       throw new ConflictException("이번 경기에서 선택한 게임으로 다음 판을 시작해 주세요.");
     }
@@ -638,6 +666,7 @@ export class RoomsService implements OnModuleDestroy, OnApplicationBootstrap {
     clearTimeout(room.gameTimer);
     room.gameTimer = undefined;
     room.game = game;
+    room.pendingGame = null;
     room.roundAccounts = accounts;
     room.matchGameId = game.kind;
     room.gameRevision++;
@@ -730,7 +759,7 @@ export class RoomsService implements OnModuleDestroy, OnApplicationBootstrap {
       roomId: room.id, phase: room.phase, viewerId, historyNotice,
       participants: this.refreshPresence(room).map(member => ({ ...member.participant, isHost: member === room.host })),
       targetScore: room.targetScore, finalWinnerIds: room.finalWinnerIds,
-      matchNumber: room.matchNumber, matchGameId: room.matchGameId, matchHistory: room.matchHistory,
+      matchNumber: room.matchNumber, matchGameId: room.matchGameId, pendingGame: room.pendingGame, matchHistory: room.matchHistory,
       matchLeaderboard,
       leaderboard: rankMembers(room.participantsBySession.values(), "totalScore"),
       gameRevision: room.gameRevision, game: room.game?.snapshot(viewerId) ?? null, previousResult: room.previousResult,

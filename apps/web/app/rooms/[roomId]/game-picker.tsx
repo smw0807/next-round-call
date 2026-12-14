@@ -1,86 +1,117 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { maximumGamePlayers } from "../../api-values";
 import { parseTargetScore, type GameId, type Room } from "../../room-api";
 import { formatPlayerCount, gameOptions } from "./game-options";
 import { useGameMutation } from "./use-game-mutation";
 
-// 첫 판과 새 경기에서는 게임을 고르고, 한 경기를 이어가는 동안은 같은 게임의 다음 판을 연다.
-export const GamePicker = ({ room, onRoom }: { room: Room; onRoom: (room: Room) => void }) => {
+// 참가자가 다음 판을 준비할 수 있도록 방장이 공개한 선택을 보여 준다.
+export const PendingGame = ({ room }: { room: Room }) => {
+  const selection = room.pendingGame;
+  return <div aria-live="polite">
+    {selection && <section className="pending-game">
+      <p>{room.phase === "finished" ? "다음 경기에 선택한 게임" : "선택한 게임"}</p>
+      <h2>{gameOptions[selection.gameId].title}</h2>
+      <p>{gameOptions[selection.gameId].description}</p>
+      <p className="game-note">{formatPlayerCount(gameOptions[selection.gameId])} · 목표 {selection.targetScore}점</p>
+    </section>}
+  </div>;
+};
+
+// 선택 창에서 게임을 공개하고, 방 화면에서 별도의 시작 요청을 보낸다.
+export const GamePicker = ({ room, onRoom, startBlocked = false }: {
+  room: Room; onRoom: (room: Room) => void; startBlocked?: boolean;
+}) => {
   const dialog = useRef<HTMLDialogElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
-  const [selectedId, setSelectedId] = useState<GameId | null>(null);
-  const [target, setTarget] = useState(String(room.targetScore));
+  const [draftGameId, setDraftGameId] = useState<GameId | null>(null);
+  const [draftTarget, setDraftTarget] = useState("");
+  const [draftRevision, setDraftRevision] = useState(room.gameRevision);
+  const [isSelecting, setIsSelecting] = useState(false);
   const { submit, pending, error } = useGameMutation(room.roomId, room.gameRevision, onRoom);
   const rematch = room.phase === "finished";
   const continuingId = rematch ? null : room.matchGameId;
-  const gameId = continuingId ?? selectedId;
-  const selected = gameId && gameOptions[gameId];
+  const selectedId = continuingId ?? room.pendingGame?.gameId;
   const count = room.participants.length;
-  const playersNeeded = selected ? Math.max(0, selected.minimumPlayers - count) : 0;
+  const playersNeeded = selectedId ? Math.max(0, gameOptions[selectedId].minimumPlayers - count) : 0;
   const overCapacity = count > maximumGamePlayers;
-  const targetScore = rematch ? parseTargetScore(target) : room.targetScore;
-  const canStart = selected && playersNeeded === 0 && !overCapacity && targetScore !== null && !pending;
-  const autoOpen = !rematch && !continuingId;
+  const canStart = selectedId && !startBlocked && !pending && playersNeeded === 0 && !overCapacity;
+  const targetScore = rematch ? parseTargetScore(draftTarget) : room.targetScore;
+  const staleDraft = draftRevision !== room.gameRevision;
 
-  useEffect(() => {
-    if (autoOpen && !dialog.current?.open) dialog.current?.showModal();
-  }, [autoOpen]);
+  // 닫은 선택 창을 다시 열면 다른 탭에서도 확인할 수 있는 현재 설정에서 시작한다.
+  const openPicker = () => {
+    setIsSelecting(true);
+    setDraftGameId(room.pendingGame?.gameId ?? null);
+    setDraftTarget(String(room.pendingGame?.targetScore ?? room.targetScore));
+    setDraftRevision(room.gameRevision);
+    dialog.current?.showModal();
+  };
 
-  // 방장이 확인한 상태가 여전히 유효해야 현재 멤버로 경기나 다음 판을 열 수 있다.
-  const startRound = (event: FormEvent) => {
+  // 참여 인원은 실제 시작 시점에 확인하므로 기다리는 동안에도 게임을 고를 수 있다.
+  const publishSelection = async (event: FormEvent) => {
     event.preventDefault();
+    if (!draftGameId || targetScore === null || pending || staleDraft) return;
+    const updated = await submit("game-selection", {
+      gameId: draftGameId, expectedRevision: draftRevision, ...(rematch && { targetScore }),
+    });
+    if (updated) dialog.current?.close();
+  };
+
+  // 시작 버튼은 참가자에게 공개된 게임과 목표 점수로만 판을 연다.
+  const startRound = () => {
     if (!canStart) return;
-    const selection = { gameId, expectedRevision: room.gameRevision };
-    if (rematch) void submit("matches", { ...selection, targetScore });
+    setIsSelecting(false);
+    const selection = { gameId: selectedId, expectedRevision: room.gameRevision };
+    if (rematch && room.pendingGame) void submit("matches", { ...selection, targetScore: room.pendingGame.targetScore });
     else void submit("games", selection);
   };
 
-  const availability = <p className="game-note" role="status">현재 {count}명 접속 중
-    {playersNeeded > 0 && ` · ${playersNeeded}명이 더 필요해요.`}
-    {overCapacity && ` · ${maximumGamePlayers}명까지 시작할 수 있어요.`}</p>;
-  if (continuingId) {
-    return (
-      <form onSubmit={startRound}>
-        <button type="submit" className="primary" disabled={!canStart}>{pending ? "시작 중…" : "다음 판 시작"}</button>
-        {(playersNeeded > 0 || overCapacity) && availability}
-        {error && <p className="error" role="alert">{error}</p>}
-      </form>
-    );
-  }
-
-  const title = rematch ? "새 게임 선택" : "게임 선택";
+  const title = room.pendingGame ? "게임 변경" : rematch ? "새 게임 선택" : "게임 선택";
   return (
     <>
-      <button ref={opener} type="button" className="primary" onClick={() => dialog.current?.showModal()}>{title}</button>
-      <dialog className="game-modal" ref={dialog} aria-labelledby="game-picker-title" onClose={() => opener.current?.focus()}>
+      <div className="game-buttons">
+        {!continuingId && <button ref={opener} type="button" className={selectedId ? undefined : "primary"}
+          disabled={pending} onClick={openPicker}>{title}</button>}
+        {selectedId && <button type="button" className="primary" disabled={!canStart} onClick={startRound}>
+          {continuingId ? "다음 판 시작" : "게임 시작"}
+        </button>}
+      </div>
+      {selectedId && (playersNeeded > 0 || overCapacity) && <p className="game-note" role="status">
+        현재 {count}명 접속 중 · {overCapacity ? `${maximumGamePlayers}명까지 시작할 수 있어요.` : `${playersNeeded}명이 더 필요해요.`}
+      </p>}
+      {error && !isSelecting && <p className="error" role="alert">{error}</p>}
+      {!continuingId && <dialog className="game-modal" ref={dialog} aria-labelledby="game-picker-title"
+        onClose={() => opener.current?.focus()}>
         <h2 id="game-picker-title">{title}</h2>
-        <form onSubmit={startRound}>
+        <form onSubmit={publishSelection}>
           <fieldset className="game-options" disabled={pending}>
             <legend>{rematch ? `${room.matchNumber + 1}번째 경기에서 할 게임` : "이번 경기에서 할 게임"}</legend>
             {Object.values(gameOptions).map((game) => (
               <label className="game-option" key={game.id}>
-                <input type="radio" name="game" value={game.id} checked={selectedId === game.id}
-                  onChange={() => setSelectedId(game.id)} required />
+                <input type="radio" name="game" value={game.id} checked={draftGameId === game.id}
+                  onChange={() => setDraftGameId(game.id)} required />
                 <span><strong>{game.title}</strong><small>{formatPlayerCount(game)}</small><span>{game.description}</span></span>
               </label>
             ))}
           </fieldset>
           {rematch && <div className="match-target">
             <label htmlFor="new-target-score">새 경기 목표 점수</label>
-            <input id="new-target-score" inputMode="numeric" autoComplete="off" value={target} disabled={pending}
-              aria-invalid={targetScore === null} aria-describedby="new-target-help" onChange={(event) => setTarget(event.target.value)} />
+            <input id="new-target-score" inputMode="numeric" autoComplete="off" value={draftTarget} disabled={pending}
+              aria-invalid={targetScore === null} aria-describedby="new-target-help" onChange={(event) => setDraftTarget(event.target.value)} />
             <p id="new-target-help" className={targetScore === null ? "error" : "game-note"} role="status">
               {targetScore === null ? "1 이상의 안전한 정수를 입력해 주세요." : "새 경기 점수는 0점부터 시작하고, 방 종합 점수는 이어져요."}
             </p>
           </div>}
-          {availability}
-          {error && <p className="error" role="alert">{error}</p>}
+          {error && isSelecting && <p className="error" role="alert">{error}</p>}
+          {staleDraft && <p className="game-note" role="status">다른 탭에서 설정을 변경했어요. 선택 창을 다시 열어 확인해 주세요.</p>}
           <div className="game-buttons">
             <button type="button" onClick={() => dialog.current?.close()}>닫기</button>
-            <button type="submit" className="primary" disabled={!canStart}>{pending ? "시작 중…" : "선택한 게임 시작"}</button>
+            <button type="submit" className="primary" disabled={!draftGameId || targetScore === null || pending || staleDraft}>
+              {pending ? "저장 중…" : "선택 확정"}
+            </button>
           </div>
         </form>
-      </dialog>
+      </dialog>}
     </>
   );
 };
