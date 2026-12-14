@@ -5,6 +5,7 @@ import { AccountNavigation, AccountProvider } from "./auth/account-provider";
 import "./globals.css";
 
 export const metadata: Metadata = {
+  metadataBase: new URL(process.env.SITE_ORIGIN || "https://www.next-round-call.com"),
   title: "다음판 콜?",
   description: "친구와 함께 즐기는 웹 파티게임",
 };
