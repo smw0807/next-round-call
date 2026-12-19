@@ -2,6 +2,7 @@ import Image from "next/image";
 import { useState, type FormEvent } from "react";
 import type { OddBidGame, OddBidResult } from "../../oddbid-api";
 import type { Room } from "../../room-api";
+import { gameOptions } from "./game-options";
 import { playerName } from "./player-name";
 import { useSecondsLeft } from "./use-seconds-left";
 import { useGameMutation } from "./use-game-mutation";
@@ -10,7 +11,7 @@ import { useGameMutation } from "./use-game-mutation";
 export const OddBidStandings = ({ standings, room }: { standings: OddBidResult["standings"]; room: Room }) => {
   const ranks = standings.map(entry => entry.rank);
   return <section className="round-section auction-results">
-    <h2>OddBid 경매 결과</h2>
+    <h2>{gameOptions.oddbid.title} 결과</h2>
     <ol>
       {standings.map(entry => <li key={entry.playerId}>
         <div className="auction-line">

@@ -29,7 +29,7 @@ export const gameOptions: Record<GameId, GameOption> = {
     scoring: "마지막 추측이 틀리면 시민 모두 1점씩 얻어요. 라이어가 맞히거나, 시민이 가장 많은 표를 받거나, 최다 득표가 동률이면 라이어가 1점을 얻어요.",
   },
   oddbid: {
-    id: "oddbid", title: "OddBid 경매", minimumPlayers: 3,
+    id: "oddbid", title: "별난 경매", minimumPlayers: 3,
     description: "100코인으로 물건 5개에 입찰하고, 나만의 비밀 임무를 달성해 보세요.",
     rules: [
       "각자 100코인과 비밀 임무 하나를 받고, 물건 5개를 차례로 경매해요.",
