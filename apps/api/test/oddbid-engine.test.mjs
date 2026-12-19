@@ -27,6 +27,7 @@ test("세션별 비밀 임무와 잔액을 유지하고 다섯 물건마다 유�
   t.mock.method(Date, "now", () => now);
   const set = new OddBidGame(players);
   const first = set.snapshot("가");
+  assert.equal(first.endsAt, now + 25_000);
   const missions = players.map(({ id }) => set.snapshot(id).myMission);
   assert.equal(new Set(missions.map(mission => mission.id)).size, 3);
   assert.deepEqual(set.snapshot("가").myMission, first.myMission);
@@ -38,7 +39,10 @@ test("세션별 비밀 임무와 잔액을 유지하고 다섯 물건마다 유�
   assert.throws(() => bid("관전자", 5), /관전/);
   for (const amount of ["5", 1, -5, 0, 1.5, 105, NaN]) assert.throws(() => bid("가", amount));
   assert.equal(set.snapshot("가").highestBid, 0);
+  assert.equal(set.nextDeadline, first.endsAt);
   bid("가", 5);
+  const firstBidDeadline = now + 10_000;
+  assert.equal(set.snapshot("나").endsAt, firstBidDeadline);
   assert.throws(() => bid("가", 10), /최고 입찰자/);
   assert.throws(() => bid("나", 5), /최고가/);
   bid("나", 10);
@@ -47,7 +51,7 @@ test("세션별 비밀 임무와 잔액을 유지하고 다섯 물건마다 유�
   ]);
   assert.deepEqual(set.snapshot("가").players.map(player => player.coins), [100, 100, 100]);
 
-  now = first.endsAt;
+  now = firstBidDeadline;
   assert.throws(() => bid("다", 15), /마감/);
   assert.ok(set.advance(now));
   assert.equal(set.advance(now), false);
@@ -57,13 +61,14 @@ test("세션별 비밀 임무와 잔액을 유지하고 다섯 물건마다 유�
   set.advance(now);
   const second = set.snapshot("가");
   assert.equal(second.lotNumber, 2);
+  assert.equal(second.endsAt, now + 25_000);
   assert.deepEqual(second.bidHistory, []);
   assert.notEqual(second.auctionId, first.auctionId);
   assert.throws(() => bid("다", 15), /물건이 바뀌었어요/);
   assert.throws(() => bid("나", 95, second.auctionId), /보유 코인/);
   assert.equal(set.snapshot("나").highestBid, 0);
 
-  now = first.endsAt + 4 * 29_000;
+  now = firstBidDeadline + 4 * 29_000;
   set.advance(now);
   const fifth = set.snapshot("다");
   assert.equal(fifth.stage, "reveal");
@@ -99,7 +104,7 @@ test("한 명이 과다 지불하면 남은 공동 1위들만 각 1점을 받고
   assert.deepEqual(set.completedRound.result.standings.map(row => row.rank), [1, 1, 3]);
   const winners = players.filter(player => player !== buyer).map(player => [player.id, 1]);
   assert.deepEqual([...set.completedRound.pointsByParticipantId], winners);
-  assert.equal(set.completedRound.finishedAt, new Date(now + 145_000).toISOString());
+  assert.equal(set.completedRound.finishedAt, new Date(now + 10_000 + 120_000).toISOString());
 });
 
 test("잔액이 달라도 총점이 같으면 전원 공동 1위로 정산한다", () => {
@@ -117,7 +122,7 @@ test("잔액이 달라도 총점이 같으면 전원 공동 1위로 정산한다
   assert.deepEqual([...set.completedRound.pointsByParticipantId.values()], [1, 1, 1]);
 });
 
-test("마감 1초 전 입찰과 후속 입찰마다 25초가 다시 주어지고, 복원 후에도 최종 마감에 한 번만 낙찰한다", t => {
+test("마감 1초 전 입찰과 후속 입찰마다 10초가 다시 주어지고, 복원 후에도 최종 마감에 한 번만 낙찰한다", t => {
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
   let game = new OddBidGame(players);
@@ -134,12 +139,12 @@ test("마감 1초 전 입찰과 후속 입찰마다 25초가 다시 주어지고
   const offer = (id, amount) => game.act(id, { type: "bid", amount, auctionId: first.auctionId });
   now = first.endsAt - 1_000;
   offer("가", 10);
-  const firstBidDeadline = now + 25_000;
+  const firstBidDeadline = now + 10_000;
   assert.equal(game.snapshot("나").endsAt, firstBidDeadline);
   now = first.endsAt;
   assert.equal(game.advance(now), false);
   offer("나", 15);
-  const secondBidDeadline = now + 25_000;
+  const secondBidDeadline = now + 10_000;
   assert.equal(game.snapshot("가").endsAt, secondBidDeadline);
   restore();
   now = firstBidDeadline;
@@ -148,7 +153,7 @@ test("마감 1초 전 입찰과 후속 입찰마다 25초가 다시 주어지고
   assert.equal(game.nextDeadline, secondBidDeadline);
   assert.equal(game.snapshot("관전자").myMission, null);
   offer("가", 20);
-  const finalBidDeadline = now + 25_000;
+  const finalBidDeadline = now + 10_000;
   assert.equal(game.snapshot("관전자").endsAt, finalBidDeadline);
   now = finalBidDeadline;
   assert.throws(() => offer("다", 25), /마감/);
