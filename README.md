@@ -20,7 +20,7 @@
 | 게임 | 참가 인원 | 한 판에서 하는 일 |
 | --- | --- | --- |
 | 단어 라이어 | 3~10명 | 차례로 힌트를 남기고, 제시어를 모르는 라이어를 투표로 찾아냅니다. |
-| OddBid 경매 | 3~10명 | 100코인으로 물건 다섯 개에 입찰합니다. 남은 코인, 낙찰품 가치, 비밀 임무 보너스로 순위를 겨룹니다. |
+| 별난 경매 | 3~10명 | 100코인으로 물건 다섯 개에 입찰합니다. 남은 코인, 낙찰품 가치, 비밀 임무 보너스로 순위를 겨룹니다. |
 | 눈치 넘버 | 3~10명 | 1부터 6까지 숫자 하나를 몰래 고릅니다. 혼자 고른 숫자 중 가장 낮은 숫자가 이깁니다. |
 | 베스킨라빈스31 | 2~10명 | 돌아가며 연속된 숫자를 1~3개씩 말합니다. 31을 말한 사람이 패배합니다. |
 | 한 장 더? | 2~10명 | 보석을 챙겨 돌아갈지, 함정을 감수하고 탐험을 이어갈지 고릅니다. 세 번의 탐험 후 보석을 가장 많이 모으면 승리합니다. |
@@ -54,6 +54,6 @@ pnpm dev
 
 세 참가자가 플레이한 화면입니다. 이미지를 누르면 원본 크기로 볼 수 있습니다.
 
-| OddBid 경매 | 한 장 더? | 베스킨라빈스31 |
+| 별난 경매 | 한 장 더? | 베스킨라빈스31 |
 | --- | --- | --- |
-| [![여행가방의 최고 입찰가 25코인을 보고 30코인을 제시하는 화면](docs/screenshots/oddbid.png)](docs/screenshots/oddbid.png) | [![보석 13개를 챙겨 나갈지 다음 카드를 볼지 고르는 화면](docs/screenshots/one-more-card.png)](docs/screenshots/one-more-card.png) | [![29 다음에 30만 말하거나 31까지 말하는 선택 화면](docs/screenshots/baskin-31.png)](docs/screenshots/baskin-31.png) |
+| [![잔돈 끌어오는 자석의 최고 입찰가 25코인을 보고 30코인을 제시하는 화면](docs/screenshots/oddbid.png)](docs/screenshots/oddbid.png) | [![보석 13개를 챙겨 나갈지 다음 카드를 볼지 고르는 화면](docs/screenshots/one-more-card.png)](docs/screenshots/one-more-card.png) | [![29 다음에 30만 말하거나 31까지 말하는 선택 화면](docs/screenshots/baskin-31.png)](docs/screenshots/baskin-31.png) |

@@ -19,7 +19,7 @@ const hostReconnectGraceMs = 5_000;
 const maxRoundPlayers = 10;
 const gameRequirements = {
   liar: { name: "단어 라이어", minPlayers: 3 },
-  oddbid: { name: "OddBid 경매", minPlayers: 3 },
+  oddbid: { name: "별난 경매", minPlayers: 3 },
   "nunchi-number": { name: "눈치 넘버", minPlayers: 3 },
   "baskin-31": { name: "베스킨라빈스31", minPlayers: 2 },
   "one-more-card": { name: "한 장 더?", minPlayers: 2 },
