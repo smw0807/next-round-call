@@ -56,4 +56,4 @@ pnpm dev
 
 | 별난 경매 | 한 장 더? | 베스킨라빈스31 |
 | --- | --- | --- |
-| [![잔돈 끌어오는 자석의 최고 입찰가 25코인을 보고 30코인을 제시하는 화면](docs/screenshots/oddbid.png)](docs/screenshots/oddbid.png) | [![보석 13개를 챙겨 나갈지 다음 카드를 볼지 고르는 화면](docs/screenshots/one-more-card.png)](docs/screenshots/one-more-card.png) | [![29 다음에 30만 말하거나 31까지 말하는 선택 화면](docs/screenshots/baskin-31.png)](docs/screenshots/baskin-31.png) |
+| [![퇴근 버튼 키보드에 25코인이 입찰된 뒤 남은 10초 동안 30코인으로 재입찰하는 화면](docs/screenshots/oddbid.png)](docs/screenshots/oddbid.png) | [![보석 13개를 챙겨 나갈지 다음 카드를 볼지 고르는 화면](docs/screenshots/one-more-card.png)](docs/screenshots/one-more-card.png) | [![29 다음에 30만 말하거나 31까지 말하는 선택 화면](docs/screenshots/baskin-31.png)](docs/screenshots/baskin-31.png) |

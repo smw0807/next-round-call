@@ -286,7 +286,7 @@ for (const sharedFirst of [false, true]) {
     assert.equal(accepted.game.highestBidderId, bidder.id);
     assert.deepEqual((await stateOf(send(path, bidder))).game.myMission, missions[players.indexOf(bidder)]);
     const winners = players.filter(player => sharedFirst ? player !== bidder : player === bidder);
-    now += 4 * (25_000 + 4_000) + 25_000;
+    now = accepted.game.endsAt + 4 * (25_000 + 4_000);
     // 마지막 물건까지 낙찰된 뒤에는 방장이 결과를 확인하고 정산을 취소할 수 없다.
     const reveal = await room.presence(host);
     assert.equal(reveal.game.stage, "reveal");

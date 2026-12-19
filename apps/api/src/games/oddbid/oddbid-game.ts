@@ -3,7 +3,8 @@ import { BadRequestException, ConflictException, ForbiddenException } from "@nes
 import { auctionItems, auctionMissions, type AuctionItem, type Mission } from "./auction-catalog.js";
 
 const lotCount = 5;
-const biddingMs = 25_000;
+const firstBidWindowMs = 25_000;
+const nextBidWindowMs = 10_000;
 const revealMs = 4_000;
 const bidStep = 5;
 
@@ -71,7 +72,7 @@ export class OddBidGame {
     if (Array.isArray(source)) {
       this.roundId = randomUUID();
       this.auctionId = randomUUID();
-      this.deadline = Date.now() + biddingMs;
+      this.deadline = Date.now() + firstBidWindowMs;
       this.lots = drawDistinct(auctionItems, lotCount);
       const missions = drawDistinct(auctionMissions, source.length);
       this.players = source.map(({ id, nickname }, index) => ({ id, nickname, coins: 100, mission: missions[index] }));
@@ -148,7 +149,7 @@ export class OddBidGame {
         this.highestBid = 0;
         this.leader = null;
         this.bidHistory = [];
-        this.deadline = deadline + biddingMs;
+        this.deadline = deadline + firstBidWindowMs;
       }
       changed = true;
     }
@@ -175,7 +176,7 @@ export class OddBidGame {
     this.highestBid = amount;
     this.leader = bidder;
     this.bidHistory.unshift({ playerId, amount });
-    this.deadline = now + biddingMs;
+    this.deadline = now + nextBidWindowMs;
   }
 
   // 공개된 물건·낙찰만 보내고 진행 중인 임무는 요청자 자신의 것만 보낸다.
