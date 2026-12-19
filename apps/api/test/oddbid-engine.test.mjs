@@ -110,16 +110,15 @@ test("잔액이 달라도 총점이 같으면 전원 공동 1위로 정산한다
     return mission.id !== "thrifty" && mission.targetItem !== first.item.id;
   });
   set.act(buyer.id, { type: "bid", amount: first.item.value, auctionId: first.auctionId });
-  set.advance(first.endsAt + 120_000);
+  set.advance(set.nextDeadline + 120_000);
   const { standings } = set.completedRound.result;
   assert.equal(new Set(standings.map(row => row.coins)).size, 2);
   assert.deepEqual(standings.map(row => [row.rank, row.total]), [[1, 100], [1, 100], [1, 100]]);
   assert.deepEqual([...set.completedRound.pointsByParticipantId.values()], [1, 1, 1]);
 });
 
-test("경매 복원은 같은 비밀 임무와 최고 입찰자를 유지하고 지난 마감의 낙찰·득점을 한 번만 확정한다", t => {
-  const start = Date.now();
-  let now = start;
+test("마감 1초 전 입찰과 후속 입찰마다 25초가 다시 주어지고, 복원 후에도 최종 마감에 한 번만 낙찰한다", t => {
+  let now = Date.now();
   t.mock.method(Date, "now", () => now);
   let game = new OddBidGame(players);
   const viewers = [...players.map(player => player.id), "관전자"];
@@ -133,15 +132,29 @@ test("경매 복원은 같은 비밀 임무와 최고 입찰자를 유지하고 
   };
   const first = game.snapshot("가");
   const offer = (id, amount) => game.act(id, { type: "bid", amount, auctionId: first.auctionId });
+  now = first.endsAt - 1_000;
   offer("가", 10);
+  const firstBidDeadline = now + 25_000;
+  assert.equal(game.snapshot("나").endsAt, firstBidDeadline);
+  now = first.endsAt;
+  assert.equal(game.advance(now), false);
   offer("나", 15);
+  const secondBidDeadline = now + 25_000;
+  assert.equal(game.snapshot("가").endsAt, secondBidDeadline);
   restore();
+  now = firstBidDeadline;
+  assert.equal(game.advance(now), false);
   assert.throws(() => offer("나", 20), /최고 입찰자/);
+  assert.equal(game.nextDeadline, secondBidDeadline);
   assert.equal(game.snapshot("관전자").myMission, null);
   offer("가", 20);
-  now = first.endsAt;
-  game.advance(now);
+  const finalBidDeadline = now + 25_000;
+  assert.equal(game.snapshot("관전자").endsAt, finalBidDeadline);
+  now = finalBidDeadline;
+  assert.throws(() => offer("다", 25), /마감/);
+  assert.ok(game.advance(now));
   restore();
+  assert.equal(game.snapshot("가").lotResults[0].winnerId, "가");
   assert.equal(game.snapshot("가").players[0].coins, 80);
   assert.equal(game.advance(now), false);
   const plannedItems = game.persist().lots.map(lot => lot.id);
@@ -155,7 +168,7 @@ test("경매 복원은 같은 비밀 임무와 최고 입찰자를 유지하고 
   const final = game.snapshot("관전자");
   assert.deepEqual(final.lotResults.map(lot => lot.item.id), plannedItems);
   assert.deepEqual(final.players.map(player => player.coins), [80, 100, 100]);
-  assert.equal(game.completedRound.finishedAt, new Date(start + 145_000).toISOString());
+  assert.equal(game.completedRound.finishedAt, new Date(finalBidDeadline + 120_000).toISOString());
   assert.equal(game.advance(now), false);
 });
 
