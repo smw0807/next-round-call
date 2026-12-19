@@ -210,7 +210,7 @@ test("네 미니게임에서 비공개 제출과 차례가 유지되고 시간�
   await card.act(host, choice);
   const auction = await openGame("oddbid");
   const bid = { type: "bid", auctionId: auction.game.auctionId, amount: 10 };
-  await auction.act(host, bid);
+  const firstBid = await auction.act(host, bid);
   const number = await openGame("nunchi-number");
   const pick = { type: "pick", turnNumber: 1, number: 2 };
   await number.act(host, pick);
@@ -227,12 +227,12 @@ test("네 미니게임에서 비공개 제출과 차례가 유지되고 시간�
 
   const resumedAuction = (await auction.online(host)).game;
   for (const key of ["roundId", "auctionId", "endsAt", "item", "myMission"]) {
-    assert.deepEqual(resumedAuction[key], auction.game[key]);
+    assert.deepEqual(resumedAuction[key], firstBid.game[key]);
   }
   assert.equal(resumedAuction.highestBid, 10);
   assert.equal((await auction.online(spectator)).game.myMission, null);
   await auction.online(friend);
-  await auction.act(friend, { ...bid, amount: 15 });
+  const nextBid = await auction.act(friend, { ...bid, amount: 15 });
 
   for (const [index, seat] of [...seats, spectator].entries()) {
     assert.deepEqual((await liar.online(seat)).game, beforeVotes[index].game);
@@ -257,7 +257,7 @@ test("네 미니게임에서 비공개 제출과 차례가 유지되고 시간�
   assert.equal((await card.read("", host)).game.expeditionNumber, 2);
 
   // 서버가 꺼져 있는 동안 첫 경매·숫자 선택이 마감된다. 방 API에 요청하지 않고 DB에서 자동 진행을 관찰한다.
-  await restart(Math.max(0, Math.max(auction.game.endsAt, number.game.endsAt + 7_000) - Date.now() + 200));
+  await restart(Math.max(0, Math.max(nextBid.game.endsAt, number.game.endsAt + 7_000) - Date.now() + 200));
   const saved = async room => JSON.parse((await db.storedRoom.findUniqueOrThrow({
     where: { id: room.initial.roomId },
   })).state);
@@ -274,7 +274,7 @@ test("네 미니게임에서 비공개 제출과 차례가 유지되고 시간�
   const afterNumber = (await number.read("", host)).game;
   assert.equal(afterNumber.rounds[0].winnerId, number.game.players[0].id);
   // 마지막 낙찰 공개가 끝나기 직전에 다시 켠다. 지난 단계들을 처리한 뒤 브라우저 없이 최종 정산해야 한다.
-  const auctionFinishesAt = auction.game.endsAt + 4 * (25_000 + 4_000) + 4_000;
+  const auctionFinishesAt = nextBid.game.endsAt + 4 * (25_000 + 4_000) + 4_000;
   await restart(Math.max(0, auctionFinishesAt - Date.now() - 2_000));
   for (let i = 0; i < 150; i++) {
     if ((await saved(auction)).phase === "finished" && (await saved(number)).phase === "finished") break;

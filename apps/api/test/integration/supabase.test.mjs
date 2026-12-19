@@ -201,8 +201,8 @@ test("두 계정의 개인 전적을 격리하고 서버 재시작 후 경기당
     const { id, path, room: { game }, act } = await startMatch("oddbid", 1);
     // 해당 물건의 수집 임무가 없는 로그인 참가자가 100코인을 쓰면 다른 계정과 게스트가 공동 우승한다.
     const buyer = game.myMission.targetItem === game.item.id ? friend : host;
-    await act(game.roundId, buyer, { type: "bid", auctionId: game.auctionId, amount: 100 });
-    const finishTime = game.endsAt + 120_000;
+    const accepted = await act(game.roundId, buyer, { type: "bid", auctionId: game.auctionId, amount: 100 });
+    const finishTime = accepted.game.endsAt + 120_000;
     auctionTest.mock.method(Date, "now", () => finishTime);
     const finished = await request(host, path);
     assert.equal(finished.finalWinnerIds.length, 2);

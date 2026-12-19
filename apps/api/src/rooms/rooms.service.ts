@@ -509,7 +509,7 @@ export class RoomsService implements OnModuleDestroy, OnApplicationBootstrap {
       }
       const deadline = "nextDeadline" in game ? game.nextDeadline : null;
       if (game.act(viewer.participant.id, input) === false) return this.snapshot(room, viewer);
-      // 전원 제출로 마감 시각이 앞당겨지면 첫 공개부터 새 시각에 맞춰 진행한다.
+      // 입찰이나 전원 제출로 마감이 바뀌면 서버 타이머도 새 시각에 맞춘다.
       if ("nextDeadline" in game && game.nextDeadline !== deadline) this.scheduleGame(room, game);
     }
     room.gameRevision++;

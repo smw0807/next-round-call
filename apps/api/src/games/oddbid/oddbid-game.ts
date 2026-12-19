@@ -155,12 +155,13 @@ export class OddBidGame {
     return changed;
   }
 
-  // 세션의 참가자, 물건 식별자, 잔액과 서버 마감을 모두 확인한 뒤에만 최고가를 바꾼다.
+  // 유효한 입찰을 받을 때마다 다른 참가자가 응찰할 시간을 다시 보장한다.
   act(playerId: string, action: Record<string, unknown>) {
     const bidder = this.players.find(player => player.id === playerId);
     if (!bidder) throw new ForbiddenException("관전 중에는 입찰할 수 없어요.");
     if (action.type !== "bid") throw new BadRequestException("지원하지 않는 경매 행동이에요.");
-    if (this.stage !== "auction" || this.deadline === null || Date.now() >= this.deadline) {
+    const now = Date.now();
+    if (this.stage !== "auction" || this.deadline === null || now >= this.deadline) {
       throw new ConflictException("이번 물건의 입찰이 마감됐어요.");
     }
     if (action.auctionId !== this.auctionId) throw new ConflictException("물건이 바뀌었어요. 현재 경매를 확인해 주세요.");
@@ -174,6 +175,7 @@ export class OddBidGame {
     this.highestBid = amount;
     this.leader = bidder;
     this.bidHistory.unshift({ playerId, amount });
+    this.deadline = now + biddingMs;
   }
 
   // 공개된 물건·낙찰만 보내고 진행 중인 임무는 요청자 자신의 것만 보낸다.
